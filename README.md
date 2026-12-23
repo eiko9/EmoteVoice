@@ -1,2 +1,109 @@
 # EmoteVoice
-Personal mod for FF14
+
+EmoteVoice is a Dalamud plugin that prepares **real Penumbra audio replacements**. It does not play audio locally. Listeners receive the resulting files through the normal Penumbra / Lightless mod synchronization workflow; they do not need EmoteVoice installed.
+
+## Installation depuis Dalamud
+
+Dépôt personnalisé :
+
+```text
+https://raw.githubusercontent.com/eiko9/EmoteVoice/main/repo.json
+```
+
+Dans FFXIV : `/xlsettings` → Expérimental → Dépôts de plugins personnalisés.
+Ajoute cette URL et enregistre. Ouvre ensuite `/xlplugins`, recherche EmoteVoice
+et installe-le. Si une DLL de développement est encore chargée, désactive uniquement
+son entrée de développement (ne supprime pas ta configuration).
+
+Le dépôt reste vide tant que la première compilation et publication GitHub Actions
+n'a pas réussi. La version installée sera ensuite mise à jour par Dalamud sans
+copier manuellement de DLL. Penumbra, FFmpeg et le modèle MSADPCM restent nécessaires
+lors de la génération du mod ; voir le [guide](GUIDE-FR.md).
+
+## Version 0.4.0
+
+- Nouveaux profils décochés par défaut et conservation des associations existantes.
+- La sélection d'un fichier audio active directement l'événement correspondant.
+- Fond opaque par défaut ; Glasswork reste optionnel et expérimental.
+- Génération réutilisant les conversions identiques.
+- Voir la [revue technique](REVIEW-0.4.0-FR.md) pour les limites et vérifications.
+
+## Publication / maintenance
+
+GitHub Actions compile sous Windows avec .NET 10 et les bibliothèques officielles
+de Dalamud API 15, puis vérifie le ZIP produit par DalamudPackager. Après succès
+des tests, un nouveau numéro de version dans `EmoteVoice.csproj` provoque une
+nouvelle release et la mise à jour de `repo.json`. Les commits sans nouveau numéro
+de version sont compilés sans remplacer la release existante.
+Ne modifie pas `repo.json` manuellement : il est généré depuis le manifeste compilé.
+
+- [Compilation et publication](https://github.com/eiko9/EmoteVoice/actions)
+- [Versions publiées](https://github.com/eiko9/EmoteVoice/releases)
+
+La compilation automatique ne remplace pas un test de chargement dans FFXIV.
+
+## What's new in 0.3.1
+
+- Fixed the Dalamud API 15 ImGui `InputText` overload mismatch in the export settings: the shared text-setting helper now accepts an `int` buffer length, matching the API calls already used by the other text fields.
+
+## What's new in 0.3.0
+
+- Main UI is registered through both `OpenMainUi` and `OpenConfigUi` (removes Dalamud's missing-main-UI warning).
+- The window is managed by Dalamud `WindowSystem` / `Window` instead of manually calling `ImGui.Begin` and `ImGui.End`.
+- Glasswork integration: pinned `Glasswork.Dalamud` `0.1.0-beta.5`. The host is created through Dalamud's documented `IDalamudPluginInterface.Create<T>()` service-aware factory first; constructor-based fallback is retained for compatibility. Glasswork supplies the refracting glass surface, theme and Dalamud accent following. If the host cannot initialize, EmoteVoice keeps a normal Dalamud window.
+- Repeated legacy sound rows are migrated into **voice profiles**. Each profile contains one copy of each of the 16 events. Existing file paths are preserved.
+- Profiles can be renamed, added, removed and given their own base voice-bank ID. IDs are never guessed.
+- New workflow: `Créer un remplacement` → choose a voice profile → choose the event → choose an audio file. `Mes sons` shows the configured library. `Exporter le mod` contains the one-time setup.
+- A separate advanced area remains for custom SCD resource paths, including facial-expression sound replacements when the exact game resource is known.
+
+## How to use it
+
+1. Open `/emotevoice`.
+2. In **Créer un remplacement → Voix de personnage**, choose the target voice profile. A profile represents one character voice target; rename it with a label that helps you (for example race / gender / voice number).
+3. Set that profile's exact base bank ID in **Ciblage avancé**. EmoteVoice does not infer a race, gender or voice number and will not fill a guessed ID.
+4. On the event you want, click **Choisir un fichier audio**. The app accepts WAV, MP3, OGG, FLAC, M4A and AAC as source media.
+5. Repeat for other events or profiles.
+6. In **Exporter le mod**, choose the Penumbra mod root and the `MSADPCM.bin` model from Voice Pack Creator. Set `ffmpeg.exe` if it is not already on PATH.
+7. Click **Générer le mod Penumbra**, then use Penumbra's Rediscover Mods / refresh and enable the new mod. Export it with Penumbra when you want to share it.
+
+## Voice profiles and migration
+
+Older EmoteVoice configurations stored all event rows in one flat list. 0.3.0 groups rows by event offset and creates one profile for each repeated set. For instance, three rows for each of the 16 offsets become three profiles, each showing the events once. The existing audio paths are copied to their corresponding profile. Only the first profile inherits the old base ID; the other profiles start at `0` because EmoteVoice cannot safely guess their real bank IDs. Configure and rename them before export.
+
+This grouping matches the upstream Voice Pack Creator workflow, which lets users select which character voices a generated pack affects. It does **not** automatically identify which profile is a particular race or gender.
+
+## Custom emotes / facial expressions
+
+The **Action / expression avancée** page accepts a friendly name and the exact in-game `.scd` resource path. A label such as `/simper` or `/beam` is not enough on its own to identify the resource. Do not enter a guessed path. Once an exact game resource is known, EmoteVoice verifies it against the local game data before export.
+
+## Build
+
+Requirements: Windows, .NET 10 SDK, Dalamud API 15 development assemblies, NuGet access to restore Glasswork, and FFmpeg for runtime audio conversion.
+
+```powershell
+dotnet restore .\EmoteVoice.csproj
+dotnet build .\EmoteVoice.csproj -c Release
+```
+
+Expected DLL:
+
+```text
+bin\Release\net10.0-windows\EmoteVoice.dll
+```
+
+## Notes on Glasswork
+
+Glasswork is a prerelease UI toolkit. This build pins `Glasswork.Dalamud` `0.1.0-beta.5`. The host is discovered and initialized at plugin startup; delegates are cached so there is no reflection discovery in the per-frame draw path. If Glasswork cannot initialize, EmoteVoice falls back to a normal Dalamud window rather than failing to load. The first integration uses Glasswork's glass window material; the controls remain regular ImGui controls for now, avoiding an all-at-once dependency on pre-release widget APIs.
+
+## Historical validation status (0.3.0/0.3.1)
+
+- Static source checks and profile migration-shape checks are included in `qa/`.
+- The existing FFmpeg / synthetic SCD smoke test still runs, but it does not prove that the generated SCD is accepted by the live game.
+- The source was not compiled in the build environment used to prepare this archive because .NET / Dalamud SDK is unavailable there. Please build on the Windows machine with Dalamud installed. The Glasswork NuGet package must restore successfully. The first 0.3.0 Glasswork pass uses its glass material and Look/theming layer; the existing controls are still ImGui controls. Glasswork widgets will be migrated in a later pass rather than calling undocumented prerelease APIs.
+- Glasswork initialization, UI display, actual SCD playback and Lightless synchronization still require an in-game check.
+
+## Upstream references
+
+- Glasswork package and usage: https://www.nuget.org/packages/Glasswork.Dalamud and https://github.com/XeldarAlz/FFXIV-Glasswork
+- Dalamud `WindowSystem` and `UiBuilder.OpenMainUi`: https://dalamud.dev/api/Dalamud.Interface.Windowing/Interfaces/IWindowSystem/ and https://dalamud.dev/api/Dalamud.Interface/Classes/UiBuilder/
+- Voice Pack Creator CD (voice target selection, SCD generation and Penumbra export): https://github.com/ratikalXIV/FFXIVVoicePackCreatorCD

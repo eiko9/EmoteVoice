@@ -1,0 +1,11 @@
+EmoteVoice 0.3.1
+
+Fix:
+- VoiceWindow.DrawTextSetting now uses int maxLength instead of uint.
+- This resolves the compiler overload mismatch reported for ImGui.InputText in Dalamud API 15.
+
+No audio conversion, resource mapping, or Penumbra export logic was changed.
+
+Build locally:
+  dotnet restore .\EmoteVoice.csproj
+  dotnet build .\EmoteVoice.csproj -c Release

@@ -1,0 +1,9 @@
+EmoteVoice 0.3.2 — retours de test
+
+- Les 16 événements vocaux sont décochés par défaut pour les nouveaux profils. À la première ouverture après mise à jour, les événements des profils existants sont aussi décochés une seule fois ; les fichiers audio associés restent en place.
+- Les remplacements personnalisés sont regroupés sous une section avancée, sans onglet imbriqué.
+- Navigation renommée en étapes : Créer, Bibliothèque, Exporter.
+- Le Look Glasswork sélectionné n'est plus écrasé par le style global de Dalamud ; le fond vitré est rendu beaucoup moins transparent.
+- Conversion audio : léger fondu de 25 ms en fin de clip et 60 ms de silence ajouté pour éviter une coupure abrupte dans le dernier bloc MS-ADPCM.
+
+À valider sur le PC du joueur : compilation .NET/Dalamud, rendu Glasswork réel et écoute en jeu. Le fondu réduit les artefacts de fin mais ne prouve pas à lui seul que le conteneur SCD est exempt de défauts.

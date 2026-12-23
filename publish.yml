@@ -1,0 +1,134 @@
+name: Build and publish EmoteVoice
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "qa/**"
+      - "scripts/**"
+      - "EmoteVoice.csproj"
+      - "EmoteVoice.json"
+      - ".github/workflows/publish.yml"
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: emotevoice-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  qa:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Static and migration checks
+        run: |
+          python3 qa/review_040.py
+          python3 qa/profile_migration_test.py
+      - name: Synthetic audio checks
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          python3 qa/smoke_test.py
+
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+      - name: Download official Dalamud development assemblies
+        shell: pwsh
+        run: |
+          $target = Join-Path $env:RUNNER_TEMP "dalamud"
+          $archive = Join-Path $env:RUNNER_TEMP "dalamud.zip"
+          Invoke-WebRequest "https://goatcorp.github.io/dalamud-distrib/latest.zip" -OutFile $archive
+          Expand-Archive $archive -DestinationPath $target -Force
+          $dll = Join-Path $target "Dalamud.dll"
+          if (!(Test-Path $dll)) { throw "Dalamud.dll not found" }
+          $actual = [Reflection.AssemblyName]::GetAssemblyName($dll).Version.Major
+          $expected = (Get-Content EmoteVoice.json -Raw | ConvertFrom-Json).DalamudApiLevel
+          if ($actual -ne $expected) { throw "Dalamud API $actual differs from project API $expected; migrate before publishing." }
+          "DALAMUD_HOME=$target" >> $env:GITHUB_ENV
+      - name: Compile
+        shell: pwsh
+        run: dotnet build EmoteVoice.csproj -c Release
+      - name: Verify and stage DalamudPackager ZIP
+        shell: pwsh
+        run: |
+          $archives = @(Get-ChildItem bin -Recurse -Filter latest.zip -File)
+          if ($archives.Count -ne 1) { throw "Expected one DalamudPackager latest.zip, got $($archives.Count)" }
+          New-Item -ItemType Directory artifacts -Force | Out-Null
+          Copy-Item $archives[0].FullName artifacts/latest.zip
+          python -X utf8 scripts/repo_manifest.py artifacts/latest.zip --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: emotevoice-build
+          path: artifacts/latest.zip
+          if-no-files-found: error
+
+  publish:
+    needs: [qa, build]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: emotevoice-build
+          path: artifacts
+      - name: Publish new version and update Dalamud repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=$(python3 scripts/repo_manifest.py artifacts/latest.zip --version)
+
+          # Do not let an old queued build advertise a newer or already-published version.
+          git fetch origin main
+          if [ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]; then
+            echo "Branch changed; the latest build will publish instead."
+            exit 0
+          fi
+          if ! python3 - "$tag" <<'PY'
+          import json, sys
+          from scripts.repo_manifest import version_tuple
+          entries = json.load(open("repo.json", encoding="utf-8"))
+          sys.exit(0 if not entries or version_tuple(sys.argv[1][1:]) > version_tuple(entries[0]["AssemblyVersion"]) else 1)
+          PY
+          then
+            echo "Version already indexed or older. Increase Version in EmoteVoice.csproj to publish."
+            exit 0
+          fi
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            # A previous run may have created the release before the index push failed.
+            mkdir -p artifacts/existing
+            gh release download "$tag" --pattern latest.zip --dir artifacts/existing
+            python3 scripts/repo_manifest.py artifacts/existing/latest.zip --version
+            package=artifacts/existing/latest.zip
+          else
+            gh release create "$tag" artifacts/latest.zip --target "$GITHUB_SHA" \
+              --title "EmoteVoice $tag" \
+              --notes "Compilation automatique validée. Les tests de chargement et de synchronisation en jeu restent distincts."
+            package=artifacts/latest.zip
+          fi
+
+          python3 scripts/repo_manifest.py "$package" --repository "$GITHUB_REPOSITORY" --write repo.json
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add repo.json
+          git commit -m "Publish EmoteVoice $tag"
+          git push origin HEAD:main
