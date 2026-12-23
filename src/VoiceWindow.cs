@@ -11,8 +11,13 @@ internal sealed class VoiceWindow : Window
     private readonly Plugin plugin;
     private readonly Configuration configuration;
     private readonly GlassworkBridge? glasswork;
-    private string customName = "/simper";
-    private string customGamePath = string.Empty;
+    private EmoteCatalog? catalog;
+    private EmoteCatalog Catalog => catalog ??= new EmoteCatalog(Plugin.DataManager);
+    private string emoteSearch = string.Empty;
+    private string lastEmoteSearch = "\0";
+    private IReadOnlyList<EmoteChoice> filteredChoices = Array.Empty<EmoteChoice>();
+    private bool addingRow = true;
+    private readonly HashSet<uint> requestedSoundIds = new();
     private string modNameText = string.Empty;
     private string authorText = string.Empty;
     private string descriptionText = string.Empty;
@@ -125,14 +130,16 @@ internal sealed class VoiceWindow : Window
 
     private void DrawCreateTab()
     {
-        ImGui.TextWrapped("Crée ton pack en trois étapes : choisis une voix de personnage, ajoute un son aux événements que tu veux remplacer, puis ouvre « Exporter le mod ».");
+        ImGui.TextWrapped("Choisis ta voix, ajoute uniquement les émotes à personnaliser, puis exporte ton mod Penumbra.");
         ImGui.Spacing();
 
         DrawVoiceBankCreator();
-        ImGui.Spacing();
-        ImGui.Separator();
-        if (ImGui.CollapsingHeader("Remplacements personnalisés — avancé"))
+        if (configuration.CustomTargets.Count > 0)
+        {
+            ImGui.Spacing();
+            ImGui.Separator();
             DrawCustomCreator();
+        }
     }
 
     private void DrawVoiceBankCreator()
@@ -155,7 +162,10 @@ internal sealed class VoiceWindow : Window
         }
         ImGui.SameLine();
         if (configuration.VoiceBanks.Count > 1 && ImGui.Button("Supprimer cette voix"))
+        {
             plugin.RemoveVoiceBank(bank);
+            return;
+        }
 
         var bankIdReady = bank.BaseId > 0;
         ImGui.TextColored(bankIdReady ? new Vector4(0.42f, 0.78f, 0.52f, 1f) : new Vector4(0.92f, 0.69f, 0.33f, 1f),
@@ -180,7 +190,7 @@ internal sealed class VoiceWindow : Window
         ImGui.Separator();
         ImGui.TextColored(new Vector4(0.88f, 0.78f, 0.58f, 1f), "ÉTAPE 2 — SONS À REMPLACER");
         var configuredCount = bank.Slots.Count(slot => slot.Enabled && !string.IsNullOrWhiteSpace(slot.AudioPath));
-        ImGui.TextDisabled($"{configuredCount} événement(s) activé(s) sur 16. Les autres sons resteront inchangés.");
+        ImGui.TextDisabled($"{configuredCount} événement(s) activé(s) pour cette voix.");
         if (ImGui.SmallButton("Tout décocher"))
         {
             foreach (var slot in bank.Slots) slot.Enabled = false;
@@ -194,7 +204,7 @@ internal sealed class VoiceWindow : Window
         }
         DrawVoiceSlots(bank);
         ImGui.Spacing();
-        ImGui.TextDisabled("Quand tes associations sont prêtes, passe à l'onglet « Exporter le mod » pour créer ton mod Penumbra.");
+        DrawAddEmoteRow(bank);
     }
 
     private void DrawVoiceBankSelector()
@@ -231,27 +241,21 @@ internal sealed class VoiceWindow : Window
         }
     }
 
+    // Slots remain the stable bank-addressed model used by the exporter;
+    // only user-selected (or previously configured) rows are drawn.
     private void DrawVoiceSlots(VoiceBankProfile bank)
     {
-        if (ImGui.BeginTable("EmoteVoice.EventGrid", 2, ImGuiTableFlags.SizingStretchSame | ImGuiTableFlags.BordersInnerV))
+        foreach (var slot in bank.Slots)
         {
-            var slots = bank.Slots.OrderBy(slot => slot.Offset).ToList();
-            for (var index = 0; index < slots.Count; index++)
-            {
-                if (index % 2 == 0)
-                    ImGui.TableNextRow();
-                ImGui.TableSetColumnIndex(index % 2);
-                DrawVoiceSlotCard(bank, slots[index]);
-            }
-            ImGui.EndTable();
+            if (!slot.VisibleInEditor && !slot.Enabled && string.IsNullOrWhiteSpace(slot.AudioPath))
+                continue;
+            DrawVoiceSlotRow(slot);
         }
     }
 
-    private void DrawVoiceSlotCard(VoiceBankProfile bank, VoiceSlot slot)
+    private void DrawVoiceSlotRow(VoiceSlot slot)
     {
         ImGui.PushID($"bank-{configuration.SelectedVoiceBankIndex}-slot-{slot.Offset}");
-        ImGui.BeginGroup();
-
         var enabled = slot.Enabled;
         if (ImGui.Checkbox("##enabled", ref enabled))
         {
@@ -259,55 +263,101 @@ internal sealed class VoiceWindow : Window
             plugin.SaveConfiguration();
         }
         ImGui.SameLine();
-        ImGui.TextColored(new Vector4(0.91f, 0.85f, 0.70f, 1f), $"{slot.Offset + 1:00}. {slot.Name}");
+        var label = Catalog.ForVoiceOffset(slot.Offset)?.Label ?? slot.Name;
+        ImGui.Text(label);
+        ImGui.SameLine();
+        ImGui.TextDisabled("Voix du personnage");
 
-        var hasAudio = !string.IsNullOrWhiteSpace(slot.AudioPath) && File.Exists(slot.AudioPath);
-        ImGui.TextDisabled(hasAudio ? Path.GetFileName(slot.AudioPath) : "Aucun son associé");
-        if (ImGui.Button(hasAudio ? "Changer le son" : "Choisir un fichier audio", new Vector2(156, 0)))
+        var hasAudio = !string.IsNullOrWhiteSpace(slot.AudioPath);
+        if (ImGui.Button(hasAudio ? "Changer le son" : "Choisir un fichier audio"))
             plugin.ChooseAudioFile(slot);
-        if (hasAudio)
+        ImGui.SameLine();
+        ImGui.TextDisabled(hasAudio ? Path.GetFileName(slot.AudioPath) : "Aucun son associé");
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Supprimer la ligne"))
         {
-            ImGui.SameLine();
-            if (ImGui.SmallButton("Retirer"))
+            slot.AudioPath = string.Empty;
+            slot.Enabled = false;
+            slot.VisibleInEditor = false;
+            plugin.SaveConfiguration();
+        }
+        ImGui.Separator();
+        ImGui.PopID();
+    }
+
+    private void DrawAddEmoteRow(VoiceBankProfile bank)
+    {
+        if (ImGui.Button("+ Ajouter une ligne"))
+        {
+            addingRow = true;
+            emoteSearch = string.Empty;
+        }
+        ImGui.SameLine();
+        if (ImGui.SmallButton("SCD manuel"))
+            plugin.AddManualTarget();
+        if (!addingRow) return;
+
+        if (Catalog.LoadError != null)
+            ImGui.TextWrapped("Catalogue du jeu partiellement indisponible. Les entrées vocales connues et le SCD manuel restent disponibles.");
+        ImGui.SetNextItemWidth(Math.Min(540f, ImGui.GetContentRegionAvail().X));
+        EmoteChoice? picked = null;
+        if (ImGui.BeginCombo("##new-emote", "Sélectionner une émote ou expression"))
+        {
+            ImGui.SetNextItemWidth(-1);
+            ImGui.InputText("##emote-search", ref emoteSearch, 120);
+            if (lastEmoteSearch != emoteSearch)
             {
-                slot.AudioPath = string.Empty;
-                slot.Enabled = false;
-                plugin.SaveConfiguration();
+                lastEmoteSearch = emoteSearch;
+                filteredChoices = Catalog.Choices.Where(c => EmoteCatalog.Matches(c, emoteSearch)).ToArray();
+            }
+            ImGui.TextDisabled("Recherche par nom ou commande (/mdr, /laugh, ...)");
+            var offered = 0;
+            foreach (var choice in filteredChoices)
+            {
+                // A bank can contain only one replacement for each physical resource.
+                if (choice.VoiceOffset is int offset && bank.Slots.Any(slot => slot.Offset == offset &&
+                    (slot.VisibleInEditor || slot.Enabled || !string.IsNullOrWhiteSpace(slot.AudioPath))))
+                    continue;
+                offered++;
+                var kind = choice.VoiceOffset.HasValue ? "Voix" : choice.IsExpression ? "Expression" : "SCD";
+                if (ImGui.Selectable($"{choice.Label}  ·  {kind}##emote-{choice.RowId}-{choice.VoiceOffset}", false))
+                    picked = choice;
+            }
+            if (offered == 0) ImGui.TextDisabled("Aucun résultat disponible.");
+            ImGui.EndCombo();
+        }
+        ImGui.SameLine();
+        if (ImGui.SmallButton("Annuler"))
+            addingRow = false;
+        if (picked == null) return;
+
+        if (picked.VoiceOffset is int selectedOffset)
+        {
+            var slot = bank.Slots.First(s => s.Offset == selectedOffset);
+            slot.VisibleInEditor = true;
+            slot.Name = picked.Label;
+            plugin.SaveConfiguration();
+        }
+        else
+        {
+            plugin.AddEmoteTarget(picked);
+            // Search only when the user has selected this emote, then cache results.
+            if (picked.RowId != 0)
+            {
+                _ = Catalog.FindSoundCandidates(picked.RowId);
+                requestedSoundIds.Add(picked.RowId);
             }
         }
-
-        ImGui.EndGroup();
-        ImGui.PopID();
+        addingRow = false;
     }
 
     private void DrawCustomCreator()
     {
-        ImGui.TextColored(new Vector4(0.88f, 0.78f, 0.58f, 1f), "ACTIONS ET EXPRESSIONS — MODE AVANCÉ");
-        ImGui.TextWrapped("Cette page est réservée aux remplacements dont tu connais déjà le chemin du fichier audio du jeu. Le nom d'une expression faciale (par exemple /simper ou /beam) ne suffit pas à retrouver sa ressource automatiquement.");
-
-        ImGui.SetNextItemWidth(240f);
-        ImGui.InputText("Nom de l'action", ref customName, 100);
-        ImGui.SetNextItemWidth(540f);
-        ImGui.InputText("Chemin SCD du jeu", ref customGamePath, 240);
-        ImGui.TextDisabled("Exemples de noms : /simper, /beam, /content. Il faut le chemin .scd exact de la ressource.");
-        if (ImGui.Button("Ajouter cette association"))
-        {
-            plugin.AddCustomTarget(customName, customGamePath);
-            customGamePath = string.Empty;
-        }
-
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.Text("Associations personnalisées existantes");
-        if (configuration.CustomTargets.Count == 0)
-        {
-            ImGui.TextDisabled("Aucune association avancée pour le moment.");
-            return;
-        }
-
+        ImGui.Text("Ressources SCD directes");
+        ImGui.TextWrapped("Ces associations sont indépendantes de la banque de voix. Sélectionne une ressource existante ; elle peut être partagée entre plusieurs animations. Une émote silencieuse nécessite de modifier l’animation, ce que cet outil ne fait pas encore.");
         foreach (var target in configuration.CustomTargets.ToList())
         {
-            ImGui.PushID(target.GamePath);
+            ImGui.PushID(target.EditorId.ToString());
             var enabled = target.Enabled;
             if (ImGui.Checkbox("##active", ref enabled))
             {
@@ -316,18 +366,71 @@ internal sealed class VoiceWindow : Window
             }
             ImGui.SameLine();
             ImGui.Text(target.Name);
-            ImGui.TextDisabled(target.GamePath);
             ImGui.SameLine();
-            if (ImGui.Button(string.IsNullOrWhiteSpace(target.AudioPath) ? "Choisir le son" : "Changer le son"))
-                plugin.ChooseAudioFile(target);
-            if (!string.IsNullOrWhiteSpace(target.AudioPath))
+            if (ImGui.SmallButton("Supprimer la ligne"))
             {
-                ImGui.SameLine();
-                ImGui.TextDisabled(Path.GetFileName(target.AudioPath));
-            }
-            ImGui.SameLine();
-            if (ImGui.SmallButton("Supprimer"))
                 plugin.RemoveCustomTarget(target);
+                ImGui.PopID();
+                continue;
+            }
+
+            if (target.EmoteRowId == 0)
+            {
+                var name = target.Name;
+                ImGui.SetNextItemWidth(Math.Min(500f, ImGui.GetContentRegionAvail().X));
+                if (ImGui.InputText("Nom de l’action", ref name, 120))
+                {
+                    target.Name = name;
+                    plugin.SaveConfiguration();
+                }
+            }
+            else
+            {
+                if (!requestedSoundIds.Contains(target.EmoteRowId))
+                {
+                    if (ImGui.SmallButton("Rechercher les ressources SCD"))
+                    {
+                        _ = Catalog.FindSoundCandidates(target.EmoteRowId);
+                        requestedSoundIds.Add(target.EmoteRowId);
+                    }
+                }
+                if (requestedSoundIds.Contains(target.EmoteRowId))
+                {
+                    var candidates = Catalog.FindSoundCandidates(target.EmoteRowId);
+                    if (candidates.Length == 0)
+                        ImGui.TextWrapped("Aucune référence SCD directe trouvée dans les timelines. Si tu connais la ressource, indique-la manuellement.");
+                    else
+                    {
+                        ImGui.SetNextItemWidth(Math.Min(540f, ImGui.GetContentRegionAvail().X));
+                        if (ImGui.BeginCombo("##detected-scd", string.IsNullOrWhiteSpace(target.GamePath) ? "Choisir une ressource détectée" : target.GamePath))
+                        {
+                            foreach (var candidate in candidates)
+                                if (ImGui.Selectable(candidate, string.Equals(candidate, target.GamePath, StringComparison.OrdinalIgnoreCase)))
+                                {
+                                    target.GamePath = candidate;
+                                    plugin.SaveConfiguration();
+                                }
+                            ImGui.EndCombo();
+                        }
+                    }
+                }
+            }
+
+            var path = target.GamePath;
+            ImGui.SetNextItemWidth(Math.Min(540f, ImGui.GetContentRegionAvail().X));
+            if (ImGui.InputText("Chemin SCD", ref path, 512))
+            {
+                target.GamePath = path.Replace('\\', '/');
+                plugin.SaveConfiguration();
+            }
+            if (!ModGenerator.IsSafeGameSoundPath(target.GamePath.Trim()))
+                ImGui.TextDisabled("Ressource SCD à renseigner avant l’export.");
+
+            var hasAudio = !string.IsNullOrWhiteSpace(target.AudioPath);
+            if (ImGui.Button(hasAudio ? "Changer le son" : "Choisir un fichier audio"))
+                plugin.ChooseAudioFile(target);
+            ImGui.SameLine();
+            ImGui.TextDisabled(hasAudio ? Path.GetFileName(target.AudioPath) : "Aucun son associé");
             ImGui.Separator();
             ImGui.PopID();
         }
@@ -370,7 +473,7 @@ internal sealed class VoiceWindow : Window
 
         foreach (var target in configuredCustom)
         {
-            ImGui.PushID($"my-custom-{target.GamePath}");
+            ImGui.PushID($"my-custom-{target.EditorId}");
             ImGui.Text(target.Name);
             ImGui.SameLine();
             ImGui.TextDisabled(Path.GetFileName(target.AudioPath));
@@ -378,6 +481,7 @@ internal sealed class VoiceWindow : Window
             if (ImGui.SmallButton("Retirer##custom"))
             {
                 target.AudioPath = string.Empty;
+                target.Enabled = false;
                 plugin.SaveConfiguration();
             }
             ImGui.Separator();
@@ -412,8 +516,12 @@ internal sealed class VoiceWindow : Window
 
         ImGui.Separator();
         var readySlots = configuration.VoiceBanks.Sum(bank => bank.Slots.Count(slot => slot.Enabled && !string.IsNullOrWhiteSpace(slot.AudioPath)));
-        var readyCustom = configuration.CustomTargets.Count(target => target.Enabled && !string.IsNullOrWhiteSpace(target.AudioPath));
+        var activeCustom = configuration.CustomTargets.Where(target => target.Enabled && !string.IsNullOrWhiteSpace(target.AudioPath)).ToList();
+        var invalidCustom = activeCustom.Where(target => !ModGenerator.IsSafeGameSoundPath(target.GamePath.Trim())).ToList();
+        var readyCustom = activeCustom.Count - invalidCustom.Count;
         ImGui.Text($"Prêt à exporter : {readySlots + readyCustom} son(s) configuré(s).");
+        if (invalidCustom.Count > 0)
+            ImGui.TextWrapped($"Ressource SCD manquante ou invalide : {string.Join(", ", invalidCustom.Select(target => target.Name))}.");
         var profilesWithoutId = configuration.VoiceBanks
             .Where(bank => bank.Slots.Any(slot => slot.Enabled && !string.IsNullOrWhiteSpace(slot.AudioPath)) && bank.BaseId <= 0)
             .Select(bank => bank.Name)
@@ -434,7 +542,7 @@ internal sealed class VoiceWindow : Window
         }
         else
         {
-            var canExport = readySlots + readyCustom > 0 && profilesWithoutId.Count == 0 && outputReady && templateReady;
+            var canExport = readySlots + readyCustom > 0 && profilesWithoutId.Count == 0 && invalidCustom.Count == 0 && outputReady && templateReady;
             if (!canExport) ImGui.BeginDisabled();
             ImGui.PushStyleColor(ImGuiCol.Button, new Vector4(0.29f, 0.48f, 0.34f, 1f));
             ImGui.PushStyleColor(ImGuiCol.ButtonHovered, new Vector4(0.35f, 0.56f, 0.40f, 1f));

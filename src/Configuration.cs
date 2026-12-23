@@ -4,7 +4,7 @@ namespace EmoteVoice;
 
 internal sealed class Configuration : IPluginConfiguration
 {
-    public int Version { get; set; } = 6;
+    public int Version { get; set; } = 7;
     public string ModName { get; set; } = "EmoteVoice - Voice pack";
     public string Author { get; set; } = "EmoteVoice";
     public string Description { get; set; } = "Custom FFXIV voice and emote SFX.";
@@ -70,7 +70,7 @@ internal sealed class Configuration : IPluginConfiguration
             if (VoiceBanks[0].BaseId <= 0 && VoiceBankBaseId > 0)
                 VoiceBanks[0].BaseId = VoiceBankBaseId;
             VoiceSlots = VoiceBanks[0].Slots.Select(CloneSlot).ToList();
-            Version = 6;
+            Version = 7;
             return;
         }
 
@@ -103,7 +103,7 @@ internal sealed class Configuration : IPluginConfiguration
 
         VoiceSlots = VoiceBanks[0].Slots.Select(CloneSlot).ToList();
         SelectedVoiceBankIndex = 0;
-        Version = 6;
+        Version = 7;
     }
 
     private static List<VoiceSlot> NormalizeSlots(IEnumerable<VoiceSlot> slots)
@@ -125,6 +125,7 @@ internal sealed class Configuration : IPluginConfiguration
         Name = source.Name,
         AudioPath = source.AudioPath,
         Enabled = source.Enabled,
+        VisibleInEditor = source.VisibleInEditor || source.Enabled || !string.IsNullOrWhiteSpace(source.AudioPath),
     };
 }
 
@@ -141,10 +142,13 @@ internal sealed class VoiceSlot
     public string Name { get; set; } = string.Empty;
     public string AudioPath { get; set; } = string.Empty;
     public bool Enabled { get; set; } = false;
+    public bool VisibleInEditor { get; set; }
 }
 
 internal sealed class CustomSoundTarget
 {
+    public Guid EditorId { get; set; } = Guid.NewGuid();
+    public uint EmoteRowId { get; set; }
     public string Name { get; set; } = "Nouvelle expression";
     public string GamePath { get; set; } = string.Empty;
     public string AudioPath { get; set; } = string.Empty;

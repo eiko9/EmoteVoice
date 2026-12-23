@@ -30,6 +30,7 @@ jobs:
         run: |
           python3 qa/review_040.py
           python3 qa/profile_migration_test.py
+          python3 qa/emote_catalog_test.py
       - name: Synthetic audio checks
         run: |
           if ! command -v ffmpeg >/dev/null; then

@@ -147,6 +147,7 @@ public sealed class Plugin : IDalamudPlugin
                     return;
 
                 target.AudioPath = selectedPath;
+                target.Enabled = true;
                 SaveConfiguration();
             });
     }
@@ -187,25 +188,27 @@ public sealed class Plugin : IDalamudPlugin
         });
     }
 
-    internal void AddCustomTarget(string name, string gamePath)
+    internal void AddEmoteTarget(EmoteChoice choice)
     {
-        var cleanedName = string.IsNullOrWhiteSpace(name) ? "Action personnalisée" : name.Trim();
-        var cleanedPath = gamePath.Trim().Replace('\\', '/');
-        if (!ModGenerator.IsSafeGameSoundPath(cleanedPath))
+        configuration.CustomTargets.Add(new CustomSoundTarget
         {
-            status = "Chemin invalide : indique un fichier .scd du jeu (ex. sound/voice/vo_emote/7301000.scd).";
-            return;
-        }
-
-        if (configuration.CustomTargets.Any(x => string.Equals(x.GamePath, cleanedPath, StringComparison.OrdinalIgnoreCase)))
-        {
-            status = "Cette ressource est déjà présente dans les actions personnalisées.";
-            return;
-        }
-
-        configuration.CustomTargets.Add(new CustomSoundTarget { Name = cleanedName, GamePath = cleanedPath });
+            EmoteRowId = choice.RowId,
+            Name = choice.Label,
+            Enabled = false,
+        });
         SaveConfiguration();
-        status = $"Action ajoutée : {cleanedName}.";
+        status = "Association ajoutée. Choisis une ressource SCD existante, puis ton fichier audio.";
+    }
+
+    internal void AddManualTarget()
+    {
+        configuration.CustomTargets.Add(new CustomSoundTarget
+        {
+            Name = "Action personnalisée",
+            Enabled = false,
+        });
+        SaveConfiguration();
+        status = "Indique le chemin SCD exact de cette action.";
     }
 
     internal void RemoveCustomTarget(CustomSoundTarget target)
@@ -257,7 +260,15 @@ public sealed class Plugin : IDalamudPlugin
         }
 
         foreach (var target in configuration.CustomTargets.Where(x => x.Enabled && !string.IsNullOrWhiteSpace(x.AudioPath)))
-            entries.Add(new ModExportEntry(target.Name, target.GamePath, target.AudioPath));
+        {
+            var gamePath = target.GamePath.Trim().Replace('\\', '/');
+            if (!ModGenerator.IsSafeGameSoundPath(gamePath))
+            {
+                status = $"Sélectionne une ressource SCD valide pour « {target.Name} ».";
+                return;
+            }
+            entries.Add(new ModExportEntry(target.Name, gamePath, target.AudioPath));
+        }
 
         if (entries.Count == 0)
         {

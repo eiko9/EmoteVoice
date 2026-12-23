@@ -20,6 +20,17 @@ n'a pas réussi. La version installée sera ensuite mise à jour par Dalamud san
 copier manuellement de DLL. Penumbra, FFmpeg et le modèle MSADPCM restent nécessaires
 lors de la génération du mod ; voir le [guide](GUIDE-FR.md).
 
+## Version 0.5.0
+
+- Catalogue local des émotes et expressions (y compris les émotes non débloquées), avec recherche par nom et commande en langue du jeu ou en anglais.
+- Une ligne par remplacement choisi ; possibilité de la retirer ou d'en ajouter d'autres, sans afficher tous les événements techniques.
+- Les 14 commandes vocales documentées utilisent toujours le profil de voix et les offsets existants. Les deux autres slots historiques restent accessibles sous leur nom technique.
+- Pour les autres émotes, EmoteVoice propose les chemins SCD existants détectés dans les références directes des timelines TMB. Ils doivent être sélectionnés par l'utilisateur : une ressource peut être partagée, ou contenir plusieurs sons.
+- Les sons sans référence directe peuvent être associés via un chemin SCD manuel. Ajouter un déclencheur sonore à une émote silencieuse requiert un changement d'animation (TMB/PAP) et n'est pas encore implémenté.
+- Conservation des associations de voix et des chemins SCD déjà enregistrés ; export bloqué si une association active n'a pas de ressource valide.
+
+Références : [schémas Emote/TextCommand](https://github.com/xivdev/EXDSchema), [VFXEditor](https://github.com/0ceal0t/Dalamud-VFXEditor) (structure des timelines et distinction TMB/PAP), [correspondances vocales](https://www.xivmodarchive.com/modid/67714). Les chemins du jeu sont lus localement et vérifiés à l'export ; aucune ressource propriétaire n'est livrée.
+
 ## Version 0.4.0
 
 - Nouveaux profils décochés par défaut et conservation des associations existantes.
