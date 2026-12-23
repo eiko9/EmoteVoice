@@ -28,7 +28,9 @@ internal sealed class EmoteCatalog
     private readonly IDataManager data;
     private readonly Dictionary<int, EmoteChoice> byVoiceOffset;
     private readonly Dictionary<uint, EmoteChoice> byRowId;
-    private readonly Task<Dictionary<uint, string[]>> scanTask;
+    private sealed record ScanResult(Dictionary<uint, string[]> Sounds, Dictionary<uint, string> Additions, Dictionary<uint, string> Diagnostics);
+    private sealed record TimelineResult(string[] Sounds, bool CanAdd, string Status);
+    private readonly Task<ScanResult> scanTask;
     private IReadOnlyList<EmoteChoice>? filteredAvailable;
     private volatile int scannedCount;
     public int ScannedCount => scannedCount;
@@ -123,7 +125,7 @@ internal sealed class EmoteCatalog
         {
             if (!scanTask.IsCompletedSuccessfully) return StandardChoices;
             return filteredAvailable ??= StandardChoices.Concat(Choices
-                    .Where(c => !HasKnownVoice(c) && FindSoundCandidates(c.RowId).Length > 0))
+                    .Where(c => !HasKnownVoice(c) && (FindSoundCandidates(c.RowId).Length > 0 || FindInjectionTimeline(c.RowId) != null)))
                 .OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(c => c.RowId).ToArray();
         }
     }
@@ -145,18 +147,52 @@ internal sealed class EmoteCatalog
     {
         if (emoteId == 0 || !scanTask.IsCompletedSuccessfully)
             return Array.Empty<string>();
-        return scanTask.Result.GetValueOrDefault(emoteId) ?? Array.Empty<string>();
+        return scanTask.Result.Sounds.GetValueOrDefault(emoteId) ?? Array.Empty<string>();
     }
 
-    private async Task<Dictionary<uint, string[]>> ScanAsync(EmoteChoice[] emotes, CancellationToken token)
+    public string? FindInjectionTimeline(uint emoteId) =>
+        scanTask.IsCompletedSuccessfully ? scanTask.Result.Additions.GetValueOrDefault(emoteId) : null;
+
+    internal static bool IsEmoteTimelinePath(string path) =>
+        path.StartsWith("chara/action/emote", StringComparison.OrdinalIgnoreCase)
+        && path.EndsWith(".tmb", StringComparison.OrdinalIgnoreCase)
+        && path.Length < 240 && !path.Contains("..", StringComparison.Ordinal)
+        && path.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '_' or '-' or '.');
+
+    internal string Describe(string query)
+    {
+        if (IsScanning) return "Analyse des émotes en cours ; réessaie dans quelques secondes.";
+        if (!scanTask.IsCompletedSuccessfully) return "Analyse interrompue ; recharge EmoteVoice.";
+        var q = query.Trim().TrimStart('/');
+        var choice = Choices.FirstOrDefault(c => string.Equals(c.EnglishCommand.TrimStart('/'), q, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(c.Command.TrimStart('/'), q, StringComparison.OrdinalIgnoreCase))
+            ?? Choices.FirstOrDefault(c => Matches(c, q));
+        if (choice == null) return $"Émote introuvable : {query}";
+        if (HasKnownVoice(choice)) return $"{choice.Label} : remplacement de voix connu.";
+        if (FindInjectionTimeline(choice.RowId) is string timeline)
+            return $"{choice.Label} : ajout de son possible (expérimental), {timeline}.";
+        if (FindSoundCandidates(choice.RowId).Length > 0)
+            return $"{choice.Label} : {FindSoundCandidates(choice.RowId).Length} ressource(s) SCD détectée(s).";
+        return $"{choice.Label} : {scanTask.Result.Diagnostics.GetValueOrDefault(choice.RowId, "Aucune timeline primaire.")}";
+    }
+
+    private async Task<ScanResult> ScanAsync(EmoteChoice[] emotes, CancellationToken token)
     {
         var result = new Dictionary<uint, string[]>();
-        var timelineCache = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        var additions = new Dictionary<uint, string>();
+        var diagnostics = new Dictionary<uint, string>();
+        // Do not patch a timeline shared by several catalogue rows.
+        var owners = Choices.Where(c => c.RowId != 0).SelectMany(c => c.TimelineKeys.Select(k => (Key: k, c.RowId)))
+            .GroupBy(x => x.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Select(x => x.RowId).Distinct().Count(), StringComparer.OrdinalIgnoreCase);
+        var timelineCache = new Dictionary<string, TimelineResult>(StringComparer.OrdinalIgnoreCase);
         var existingScdCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         foreach (var emote in emotes)
         {
             token.ThrowIfCancellationRequested();
             var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string[] primarySounds = [];
+            string? injectable = null;
             foreach (var key in emote.TimelineKeys)
             {
                 token.ThrowIfCancellationRequested();
@@ -165,6 +201,8 @@ internal sealed class EmoteCatalog
                 if (!timelineCache.TryGetValue(key, out var references))
                 {
                     var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var canAdd = false;
+                    var scanStatus = "fichier TMB introuvable";
                     try
                     {
                         var path = $"chara/action/{key}.tmb";
@@ -185,6 +223,11 @@ internal sealed class EmoteCatalog
                                     }
                                     if (exists) candidates.Add(candidate);
                                 }
+                                // Only the primary, emote-specific timeline is eligible for a new trigger.
+                                if (candidates.Count == 0 && IsEmoteTimelinePath(path))
+                                    canAdd = TmbSoundInjector.CanInject(bytes);
+                                scanStatus = canAdd ? "TMB analysée, ajout compatible" :
+                                    candidates.Count > 0 ? "SCD détecté" : "structure TMB non prise en charge";
                             }
                         }
                     }
@@ -196,16 +239,30 @@ internal sealed class EmoteCatalog
                     {
                         // An unreadable timeline is not a reason to crash the plugin
                         // or advertise an unverified resource.
+                        scanStatus = "lecture TMB impossible";
                     }
-                    references = candidates.ToArray();
+                    references = new TimelineResult(candidates.ToArray(), canAdd, scanStatus);
                     timelineCache[key] = references;
                 }
-                found.UnionWith(references);
+                found.UnionWith(references.Sounds);
+                if (string.Equals(key, emote.TimelineKeys[0], StringComparison.OrdinalIgnoreCase))
+                {
+                    primarySounds = references.Sounds;
+                    diagnostics[emote.RowId] = $"{key}.tmb : {references.Status}";
+                    if (references.CanAdd && owners.GetValueOrDefault(key) == 1)
+                        injectable = $"chara/action/{key}.tmb";
+                    else if (references.CanAdd)
+                        diagnostics[emote.RowId] = $"{key}.tmb : timeline partagée, ajout refusé";
+                }
             }
-            if (found.Count > 0)
+            if (primarySounds.Length > 0)
+                result[emote.RowId] = primarySounds.Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            else if (injectable != null)
+                additions[emote.RowId] = injectable;
+            else if (found.Count > 0)
                 result[emote.RowId] = found.Order(StringComparer.OrdinalIgnoreCase).ToArray();
             scannedCount++;
         }
-        return result;
+        return new ScanResult(result, additions, diagnostics);
     }
 }

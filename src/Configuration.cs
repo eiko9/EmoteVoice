@@ -151,6 +151,8 @@ internal sealed class CustomSoundTarget
     public uint EmoteRowId { get; set; }
     public string Name { get; set; } = "Nouvelle expression";
     public string GamePath { get; set; } = string.Empty;
+    // Empty for the legacy SCD-only mode. Nonempty means add one TMB trigger.
+    public string TimelinePath { get; set; } = string.Empty;
     public string AudioPath { get; set; } = string.Empty;
     public bool Enabled { get; set; } = true;
 }

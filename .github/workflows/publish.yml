@@ -31,6 +31,7 @@ jobs:
           python3 qa/review_040.py
           python3 qa/profile_migration_test.py
           python3 qa/emote_catalog_test.py
+          python3 qa/timeline_test.py
       - name: Synthetic audio checks
         run: |
           if ! command -v ffmpeg >/dev/null; then
@@ -46,6 +47,8 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "10.0.x"
+      - name: Test compiled TMB writer
+        run: dotnet run --project qa/TimelineTests/TimelineTests.csproj -c Release
       - name: Download official Dalamud development assemblies
         shell: pwsh
         run: |

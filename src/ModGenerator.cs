@@ -6,7 +6,7 @@ using System.Text.RegularExpressions;
 
 namespace EmoteVoice;
 
-internal sealed record ModExportEntry(string Name, string GamePath, string AudioPath);
+internal sealed record ModExportEntry(string Name, string GamePath, string AudioPath, string TimelinePath = "", byte[]? TimelineBytes = null);
 
 internal sealed record ModExportOptions(
     string ModName,
@@ -123,12 +123,23 @@ internal static class ModGenerator
 
                 var modRelativePath = "sound\\voice\\vo_emote\\" + internalFileName;
                 fileRedirects.Add(gamePath, modRelativePath);
+                if (!string.IsNullOrEmpty(entry.TimelinePath))
+                {
+                    if (entry.TimelineBytes == null || !EmoteCatalog.IsEmoteTimelinePath(entry.TimelinePath))
+                        throw new InvalidDataException("Timeline ajoutée non validée.");
+                    var timelineName = Path.GetFileNameWithoutExtension(internalFileName) + ".tmb";
+                    var timelineDir = Path.Combine(stagingPath, "chara", "action", "emotevoice");
+                    Directory.CreateDirectory(timelineDir);
+                    await File.WriteAllBytesAsync(Path.Combine(timelineDir, timelineName), entry.TimelineBytes, cancellationToken).ConfigureAwait(false);
+                    fileRedirects.Add(entry.TimelinePath, "chara\\action\\emotevoice\\" + timelineName);
+                }
                 manifestEntries.Add(new
                 {
                     Name = entry.Name,
                     GamePath = gamePath,
                     ModFile = modRelativePath,
                     SourceFileName = Path.GetFileName(entry.AudioPath),
+                    TimelinePath = entry.TimelinePath,
                 });
             }
 

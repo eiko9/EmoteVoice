@@ -20,6 +20,16 @@ n'a pas réussi. La version installée sera ensuite mise à jour par Dalamud san
 copier manuellement de DLL. Penumbra, FFmpeg et le modèle MSADPCM restent nécessaires
 lors de la génération du mod ; voir le [guide](GUIDE-FR.md).
 
+## Version 0.6.0 (ajout de son expérimental)
+
+- Le menu **Créer** contient le profil de voix, les lignes configurées et le menu d'icônes « Ajouter une émote ». Cliquer une icône ouvre le choix du fichier audio ; le fichier choisi est automatiquement inclus. Le choix technique d'une ressource n'apparaît que si plusieurs sons existants sont détectés. Retirer une ligne exclut son son ; les anciennes associations désactivées restent désactivées et peuvent être réincluses individuellement.
+- Suppression du panneau SCD manuel pour les nouvelles lignes, des boutons de cochage groupé, des cases par ligne, de l'onglet bibliothèque redondant et des étapes répétées. Les anciens chemins SCD restent exploitables.
+- Pour une émote sans SCD directement identifiable (ex. /choc, /shocked), le catalogue examine la timeline principale. La nouvelle méthode ajoute un événement sonore C063 au début d'une timeline simple et crée un SCD à chemin virtuel unique. Le mod contient les redirections TMB et SCD, sans lecteur audio local ni dépendance à EmoteVoice chez les amis.
+- Seules les structures TMB reconnues (un acteur, pistes non conditionnelles, références valides, pas de courbes ni types inconnus) sont admises ; aucune timeline partagée par plusieurs entrées du catalogue n'est modifiée. La version debout est la première cible ; les variantes assises, les PAP intégrés, les timelines complexes et la compatibilité avec d'autres mods d'animation ne sont pas garanties.
+- L'ajout est **expérimental** : la présence du chemin virtuel et le déclenchement dans FFXIV, ainsi que l'envoi des deux ressources par Lightless, doivent être testés en jeu. Si /choc n'apparaît pas après l'analyse, utilise `/emotevoice check shock` pour voir le résultat de détection ; ne force pas l'export.
+- Références format : [VFXEditor TMB](https://github.com/0ceal0t/Dalamud-VFXEditor/tree/main/VFXEditor/Formats/TmbFormat) (MIT), [données ActionTimeline](https://github.com/xivapi/ffxiv-datamining/blob/master/csv/en/ActionTimeline.csv) : ligne 729, emote/shocked. Aucun fichier propriétaire n'est fourni. Le générateur utilise uniquement les données locales du joueur.
+- Les fixtures C# synthétiques sont exécutées par GitHub Actions avant la compilation Dalamud. Elles vérifient les offsets, le maintien des références et le refus de formats inconnus ; elles ne remplacent pas un test FFXIV.
+
 ## Version 0.5.1
 
 - Le menu déroulant affiche une grille d'icônes chargées depuis les fichiers du jeu via le fournisseur de textures de Dalamud. Survole une icône pour lire son nom et sa commande ; la recherche en français ou en anglais reste disponible.

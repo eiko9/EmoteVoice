@@ -4,6 +4,7 @@ using Dalamud.Interface.Windowing;
 using Dalamud.Plugin;
 using Dalamud.IoC;
 using Dalamud.Plugin.Services;
+using Lumina.Data;
 
 namespace EmoteVoice;
 
@@ -67,7 +68,16 @@ public sealed class Plugin : IDalamudPlugin
         PluginInterface.SavePluginConfig(configuration);
     }
 
-    private void OnCommand(string command, string arguments) => window.Toggle();
+    private void OnCommand(string command, string arguments)
+    {
+        if (arguments.StartsWith("check ", StringComparison.OrdinalIgnoreCase))
+        {
+            status = window.DescribeEmote(arguments[6..]);
+            OpenMainWindow();
+            return;
+        }
+        window.Toggle();
+    }
 
     private void OpenMainWindow()
     {
@@ -192,30 +202,22 @@ public sealed class Plugin : IDalamudPlugin
         });
     }
 
-    internal void AddEmoteTarget(EmoteChoice choice, string gamePath)
+    internal CustomSoundTarget AddEmoteTarget(EmoteChoice choice, string gamePath, string timelinePath = "")
     {
-        configuration.CustomTargets.Add(new CustomSoundTarget
+        var target = new CustomSoundTarget
         {
             EmoteRowId = choice.RowId,
             Name = choice.Label,
             GamePath = gamePath,
+            TimelinePath = timelinePath,
             Enabled = false,
-        });
+        };
+        if (!string.IsNullOrEmpty(timelinePath))
+            target.GamePath = $"sound/voice/vo_emote/ev_{target.EditorId:N}.scd";
+        configuration.CustomTargets.Add(target);
         SaveConfiguration();
-        status = string.IsNullOrEmpty(gamePath)
-            ? "Association ajoutée. Choisis une ressource SCD existante, puis ton fichier audio."
-            : "Ressource SCD détectée. Choisis maintenant ton fichier audio.";
-    }
-
-    internal void AddManualTarget()
-    {
-        configuration.CustomTargets.Add(new CustomSoundTarget
-        {
-            Name = "Action personnalisée",
-            Enabled = false,
-        });
-        SaveConfiguration();
-        status = "Indique le chemin SCD exact de cette action.";
+        status = "Choisis ton fichier audio.";
+        return target;
     }
 
     internal void RemoveCustomTarget(CustomSoundTarget target)
@@ -274,7 +276,15 @@ public sealed class Plugin : IDalamudPlugin
                 status = $"Sélectionne une ressource SCD valide pour « {target.Name} ».";
                 return;
             }
-            entries.Add(new ModExportEntry(target.Name, gamePath, target.AudioPath));
+            var timelinePath = target.TimelinePath ?? string.Empty;
+            if (!string.IsNullOrEmpty(timelinePath) &&
+                (!EmoteCatalog.IsEmoteTimelinePath(timelinePath)
+                 || gamePath != $"sound/voice/vo_emote/ev_{target.EditorId:N}.scd"))
+            {
+                status = $"Déclencheur invalide pour « {target.Name} ».";
+                return;
+            }
+            entries.Add(new ModExportEntry(target.Name, gamePath, target.AudioPath, timelinePath));
         }
 
         if (entries.Count == 0)
@@ -302,6 +312,14 @@ public sealed class Plugin : IDalamudPlugin
             return;
         }
 
+        var duplicateTimeline = entries.Where(x => !string.IsNullOrEmpty(x.TimelinePath))
+            .GroupBy(x => x.TimelinePath, StringComparer.OrdinalIgnoreCase).FirstOrDefault(group => group.Count() > 1);
+        if (duplicateTimeline != null)
+        {
+            status = $"Une timeline est ciblée plusieurs fois : {duplicateTimeline.Key}.";
+            return;
+        }
+
         // Voice Pack Creator's MS-ADPCM export uses its own MSADPCM.bin header template.
         if (string.IsNullOrWhiteSpace(configuration.ScdTemplatePath) || !File.Exists(configuration.ScdTemplatePath))
         {
@@ -313,7 +331,10 @@ public sealed class Plugin : IDalamudPlugin
         {
             foreach (var entry in entries)
             {
-                if (!ModGenerator.IsSafeGameSoundPath(entry.GamePath) || !DataManager.FileExists(entry.GamePath))
+                if (!ModGenerator.IsSafeGameSoundPath(entry.GamePath) ||
+                    (string.IsNullOrEmpty(entry.TimelinePath) && !DataManager.FileExists(entry.GamePath)) ||
+                    (!string.IsNullOrEmpty(entry.TimelinePath) &&
+                     (!DataManager.FileExists(entry.TimelinePath) || DataManager.FileExists(entry.GamePath))))
                 {
                     status = $"Ressource de jeu introuvable ou chemin invalide : {entry.GamePath}";
                     return;
@@ -351,7 +372,21 @@ public sealed class Plugin : IDalamudPlugin
             {
                 try
                 {
-                    var result = await ModGenerator.GenerateAsync(snapshot, exportToken).ConfigureAwait(false);
+                    // Validate original game bytes again; do not export a partial mod on failure.
+                    var patched = new List<ModExportEntry>();
+                    foreach (var entry in snapshot.Entries)
+                    {
+                        exportToken.ThrowIfCancellationRequested();
+                        if (string.IsNullOrEmpty(entry.TimelinePath))
+                        {
+                            patched.Add(entry);
+                            continue;
+                        }
+                        var file = await DataManager.GetFileAsync<FileResource>(entry.TimelinePath, exportToken).ConfigureAwait(false);
+                        if (file == null) throw new InvalidDataException($"Timeline introuvable : {entry.TimelinePath}");
+                        patched.Add(entry with { TimelineBytes = TmbSoundInjector.Inject(file.Data, entry.GamePath) });
+                    }
+                    var result = await ModGenerator.GenerateAsync(snapshot with { Entries = patched }, exportToken).ConfigureAwait(false);
                     status = $"Mod créé : {result}. Redécouvre-le dans Penumbra puis active-le.";
                 }
                 catch (OperationCanceledException)
