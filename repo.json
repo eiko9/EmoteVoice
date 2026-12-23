@@ -1,1 +1,31 @@
-[]
+[
+  {
+    "Author": "EmoteVoice contributors",
+    "Name": "EmoteVoice",
+    "InternalName": "EmoteVoice",
+    "AssemblyVersion": "0.4.0.0",
+    "Description": "Associe des médias aux événements vocaux et ressources audio du jeu, puis génère un mod Penumbra SCD. Configuration via /emotevoice.",
+    "ApplicableVersion": "any",
+    "RepoUrl": "https://github.com/eiko9/EmoteVoice",
+    "Tags": [
+      "audio",
+      "emotes",
+      "roleplay"
+    ],
+    "CategoryTags": [
+      "Utility"
+    ],
+    "DalamudApiLevel": 15,
+    "LoadRequiredState": 0,
+    "LoadSync": false,
+    "CanUnloadAsync": false,
+    "LoadPriority": 0,
+    "Punchline": "Génère des mods audio Penumbra à partir de tes propres sons.",
+    "AcceptsFeedback": true,
+    "IsHide": false,
+    "IsTestingExclusive": false,
+    "DownloadLinkInstall": "https://github.com/eiko9/EmoteVoice/releases/download/v0.4.0.0/latest.zip",
+    "DownloadLinkUpdate": "https://github.com/eiko9/EmoteVoice/releases/download/v0.4.0.0/latest.zip",
+    "LastUpdate": 1798034863
+  }
+]
