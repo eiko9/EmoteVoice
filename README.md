@@ -20,6 +20,14 @@ n'a pas réussi. La version installée sera ensuite mise à jour par Dalamud san
 copier manuellement de DLL. Penumbra, FFmpeg et le modèle MSADPCM restent nécessaires
 lors de la génération du mod ; voir le [guide](GUIDE-FR.md).
 
+## Version 0.5.1
+
+- Le menu déroulant affiche une grille d'icônes chargées depuis les fichiers du jeu via le fournisseur de textures de Dalamud. Survole une icône pour lire son nom et sa commande ; la recherche en français ou en anglais reste disponible.
+- Seules les commandes vocales documentées et les autres émotes dont une référence SCD directe existante est détectée sont proposées. Une fois l'ID de voix renseigné, les fichiers de la banque sélectionnée sont également vérifiés.
+- L'analyse des références TMB se fait en arrière-plan, une seule fois par chargement du plugin, et réutilise les résultats des timelines partagées. Les 14 commandes vocales connues restent sélectionnables pendant l'analyse (si la banque choisie contient leur ressource ou n'est pas encore renseignée).
+- Les émotes silencieuses ou dont le son ne peut pas être retrouvé directement sont masquées du sélecteur. Les anciennes associations et la saisie manuelle avancée restent disponibles ; aucun ajout de déclencheur d'animation n'est effectué.
+- Un SCD détecté peut être partagé ou dépendre de la race/animation : seule la présence d'une référence existante est vérifiée automatiquement. Les tests de déclenchement en jeu restent nécessaires.
+
 ## Version 0.5.0
 
 - Catalogue local des émotes et expressions (y compris les émotes non débloquées), avec recherche par nom et commande en langue du jeu ou en anglais.

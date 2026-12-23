@@ -1,6 +1,7 @@
 using System.Numerics;
 using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Windowing;
+using Dalamud.Interface.Textures;
 
 namespace EmoteVoice;
 
@@ -12,12 +13,14 @@ internal sealed class VoiceWindow : Window
     private readonly Configuration configuration;
     private readonly GlassworkBridge? glasswork;
     private EmoteCatalog? catalog;
-    private EmoteCatalog Catalog => catalog ??= new EmoteCatalog(Plugin.DataManager);
+    private EmoteCatalog Catalog => catalog ??= new EmoteCatalog(Plugin.DataManager, plugin.LifetimeToken);
     private string emoteSearch = string.Empty;
     private string lastEmoteSearch = "\0";
     private IReadOnlyList<EmoteChoice> filteredChoices = Array.Empty<EmoteChoice>();
     private bool addingRow = true;
-    private readonly HashSet<uint> requestedSoundIds = new();
+    private IReadOnlyList<EmoteChoice>? lastAvailableChoices;
+    private int cachedVoiceBaseId = int.MinValue;
+    private readonly HashSet<int> availableOffsets = new();
     private string modNameText = string.Empty;
     private string authorText = string.Empty;
     private string descriptionText = string.Empty;
@@ -263,8 +266,7 @@ internal sealed class VoiceWindow : Window
             plugin.SaveConfiguration();
         }
         ImGui.SameLine();
-        var label = Catalog.ForVoiceOffset(slot.Offset)?.Label ?? slot.Name;
-        ImGui.Text(label);
+        DrawSelectedEmote(Catalog.ForVoiceOffset(slot.Offset), slot.Name);
         ImGui.SameLine();
         ImGui.TextDisabled("Voix du personnage");
 
@@ -285,6 +287,60 @@ internal sealed class VoiceWindow : Window
         ImGui.PopID();
     }
 
+    private void RefreshAvailableVoiceOffsets(int baseId)
+    {
+        if (cachedVoiceBaseId == baseId) return;
+        cachedVoiceBaseId = baseId;
+        availableOffsets.Clear();
+        for (var offset = 0; offset < 14; offset++)
+        {
+            // A profile without a base ID can still be prepared; export requires it.
+            if (baseId <= 0 || Plugin.DataManager.FileExists($"sound/voice/vo_emote/{baseId + offset}.scd"))
+                availableOffsets.Add(offset);
+        }
+    }
+
+    private static bool TryGetIcon(EmoteChoice? choice, out ImTextureID handle)
+    {
+        handle = default;
+        if (choice == null || choice.IconId == 0) return false;
+        // The shared provider owns the texture. Use it for this frame only.
+        if (!Plugin.TextureProvider.TryGetFromGameIcon(new GameIconLookup { IconId = choice.IconId }, out var shared)
+                || shared == null || !shared.TryGetWrap(out var texture, out _) || texture == null)
+            return false;
+        handle = texture.Handle;
+        return true;
+    }
+
+    private static void DrawIconTooltip(EmoteChoice choice)
+    {
+        if (!ImGui.IsItemHovered()) return;
+        ImGui.BeginTooltip();
+        ImGui.TextUnformatted(choice.Label);
+        ImGui.TextDisabled(EmoteCatalog.HasKnownVoice(choice) ? "Voix du personnage" : "Ressource SCD directe");
+        ImGui.EndTooltip();
+    }
+
+    private static void DrawSelectedEmote(EmoteChoice? choice, string fallback)
+    {
+        if (TryGetIcon(choice, out var handle))
+        {
+            ImGui.Image(handle, new Vector2(32, 32));
+            DrawIconTooltip(choice!);
+        }
+        else
+            ImGui.TextUnformatted(fallback);
+    }
+
+    private static bool DrawEmoteIconButton(EmoteChoice choice)
+    {
+        var clicked = TryGetIcon(choice, out var handle)
+            ? ImGui.ImageButton(handle, new Vector2(40, 40))
+            : ImGui.Button(choice.IconId == 0 ? "?" : "…", new Vector2(60, 52));
+        DrawIconTooltip(choice);
+        return clicked;
+    }
+
     private void DrawAddEmoteRow(VoiceBankProfile bank)
     {
         if (ImGui.Button("+ Ajouter une ligne"))
@@ -292,38 +348,61 @@ internal sealed class VoiceWindow : Window
             addingRow = true;
             emoteSearch = string.Empty;
         }
-        ImGui.SameLine();
-        if (ImGui.SmallButton("SCD manuel"))
-            plugin.AddManualTarget();
+        if (ImGui.CollapsingHeader("Chemin SCD manuel (avancé)"))
+        {
+            if (ImGui.SmallButton("Ajouter un SCD manuel"))
+                plugin.AddManualTarget();
+        }
         if (!addingRow) return;
 
         if (Catalog.LoadError != null)
-            ImGui.TextWrapped("Catalogue du jeu partiellement indisponible. Les entrées vocales connues et le SCD manuel restent disponibles.");
+            ImGui.TextWrapped("Catalogue du jeu partiellement indisponible. Les entrées vocales connues restent disponibles.");
         ImGui.SetNextItemWidth(Math.Min(540f, ImGui.GetContentRegionAvail().X));
         EmoteChoice? picked = null;
-        if (ImGui.BeginCombo("##new-emote", "Sélectionner une émote ou expression"))
+        if (ImGui.BeginCombo("##new-emote", "Sélectionner une émote"))
         {
             ImGui.SetNextItemWidth(-1);
             ImGui.InputText("##emote-search", ref emoteSearch, 120);
-            if (lastEmoteSearch != emoteSearch)
+            var available = Catalog.AvailableChoices;
+            if (lastEmoteSearch != emoteSearch || !ReferenceEquals(available, lastAvailableChoices))
             {
                 lastEmoteSearch = emoteSearch;
-                filteredChoices = Catalog.Choices.Where(c => EmoteCatalog.Matches(c, emoteSearch)).ToArray();
+                lastAvailableChoices = available;
+                filteredChoices = available.Where(c => EmoteCatalog.Matches(c, emoteSearch)).ToArray();
             }
+
             ImGui.TextDisabled("Recherche par nom ou commande (/mdr, /laugh, ...)");
+            if (Catalog.IsScanning)
+                ImGui.TextDisabled($"Analyse audio : {Catalog.ScannedCount}/{Catalog.ScanTotal}");
+            RefreshAvailableVoiceOffsets(bank.BaseId);
+            var usedOffsets = bank.Slots.Where(slot => slot.VisibleInEditor || slot.Enabled || !string.IsNullOrWhiteSpace(slot.AudioPath))
+                .Select(slot => slot.Offset).ToHashSet();
+            var usedRows = configuration.CustomTargets.Where(t => t.EmoteRowId != 0).Select(t => t.EmoteRowId).ToHashSet();
+            var columns = Math.Clamp((int)(ImGui.GetContentRegionAvail().X / 72f), 1, 8);
             var offered = 0;
-            foreach (var choice in filteredChoices)
+            if (ImGui.BeginTable("##emote-icons", columns, ImGuiTableFlags.SizingFixedFit))
             {
-                // A bank can contain only one replacement for each physical resource.
-                if (choice.VoiceOffset is int offset && bank.Slots.Any(slot => slot.Offset == offset &&
-                    (slot.VisibleInEditor || slot.Enabled || !string.IsNullOrWhiteSpace(slot.AudioPath))))
-                    continue;
-                offered++;
-                var kind = choice.VoiceOffset.HasValue ? "Voix" : choice.IsExpression ? "Expression" : "SCD";
-                if (ImGui.Selectable($"{choice.Label}  ·  {kind}##emote-{choice.RowId}-{choice.VoiceOffset}", false))
-                    picked = choice;
+                foreach (var choice in filteredChoices)
+                {
+                    if (choice.VoiceOffset is int offset && EmoteCatalog.HasKnownVoice(choice))
+                    {
+                        if (usedOffsets.Contains(offset) || !availableOffsets.Contains(offset)) continue;
+                    }
+                    else if (usedRows.Contains(choice.RowId))
+                        continue;
+
+                    if (offered % columns == 0) ImGui.TableNextRow();
+                    ImGui.TableSetColumnIndex(offered % columns);
+                    offered++;
+                    ImGui.PushID($"emote-{choice.RowId}-{choice.VoiceOffset}");
+                    if (DrawEmoteIconButton(choice)) picked = choice;
+                    ImGui.PopID();
+                    if (picked != null) break;
+                }
+                ImGui.EndTable();
             }
-            if (offered == 0) ImGui.TextDisabled("Aucun résultat disponible.");
+            if (offered == 0) ImGui.TextDisabled(Catalog.IsScanning ? "Recherche des sons en cours…" : "Aucune émote audio disponible.");
+            if (picked != null) ImGui.CloseCurrentPopup();
             ImGui.EndCombo();
         }
         ImGui.SameLine();
@@ -331,7 +410,7 @@ internal sealed class VoiceWindow : Window
             addingRow = false;
         if (picked == null) return;
 
-        if (picked.VoiceOffset is int selectedOffset)
+        if (picked.VoiceOffset is int selectedOffset && EmoteCatalog.HasKnownVoice(picked))
         {
             var slot = bank.Slots.First(s => s.Offset == selectedOffset);
             slot.VisibleInEditor = true;
@@ -340,13 +419,9 @@ internal sealed class VoiceWindow : Window
         }
         else
         {
-            plugin.AddEmoteTarget(picked);
-            // Search only when the user has selected this emote, then cache results.
-            if (picked.RowId != 0)
-            {
-                _ = Catalog.FindSoundCandidates(picked.RowId);
-                requestedSoundIds.Add(picked.RowId);
-            }
+            var candidates = Catalog.FindSoundCandidates(picked.RowId);
+            if (candidates.Length == 0) return;
+            plugin.AddEmoteTarget(picked, candidates.Length == 1 ? candidates[0] : string.Empty);
         }
         addingRow = false;
     }
@@ -354,7 +429,7 @@ internal sealed class VoiceWindow : Window
     private void DrawCustomCreator()
     {
         ImGui.Text("Ressources SCD directes");
-        ImGui.TextWrapped("Ces associations sont indépendantes de la banque de voix. Sélectionne une ressource existante ; elle peut être partagée entre plusieurs animations. Une émote silencieuse nécessite de modifier l’animation, ce que cet outil ne fait pas encore.");
+        ImGui.TextWrapped("Ces sons sont indépendants du profil de voix. Une ressource SCD peut être partagée entre plusieurs animations.");
         foreach (var target in configuration.CustomTargets.ToList())
         {
             ImGui.PushID(target.EditorId.ToString());
@@ -365,7 +440,7 @@ internal sealed class VoiceWindow : Window
                 plugin.SaveConfiguration();
             }
             ImGui.SameLine();
-            ImGui.Text(target.Name);
+            DrawSelectedEmote(Catalog.ForRowId(target.EmoteRowId), target.Name);
             ImGui.SameLine();
             if (ImGui.SmallButton("Supprimer la ligne"))
             {
@@ -386,32 +461,23 @@ internal sealed class VoiceWindow : Window
             }
             else
             {
-                if (!requestedSoundIds.Contains(target.EmoteRowId))
+                var candidates = Catalog.FindSoundCandidates(target.EmoteRowId);
+                if (Catalog.IsScanning && string.IsNullOrWhiteSpace(target.GamePath))
+                    ImGui.TextDisabled("Analyse des ressources audio en cours…");
+                else if (candidates.Length == 0 && string.IsNullOrWhiteSpace(target.GamePath))
+                    ImGui.TextDisabled("Aucun SCD direct détecté. Ancienne association conservée ; indique un chemin vérifié ou retire la ligne.");
+                else if (candidates.Length > 0)
                 {
-                    if (ImGui.SmallButton("Rechercher les ressources SCD"))
+                    ImGui.SetNextItemWidth(Math.Min(540f, ImGui.GetContentRegionAvail().X));
+                    if (ImGui.BeginCombo("##detected-scd", string.IsNullOrWhiteSpace(target.GamePath) ? "Choisir une ressource détectée" : target.GamePath))
                     {
-                        _ = Catalog.FindSoundCandidates(target.EmoteRowId);
-                        requestedSoundIds.Add(target.EmoteRowId);
-                    }
-                }
-                if (requestedSoundIds.Contains(target.EmoteRowId))
-                {
-                    var candidates = Catalog.FindSoundCandidates(target.EmoteRowId);
-                    if (candidates.Length == 0)
-                        ImGui.TextWrapped("Aucune référence SCD directe trouvée dans les timelines. Si tu connais la ressource, indique-la manuellement.");
-                    else
-                    {
-                        ImGui.SetNextItemWidth(Math.Min(540f, ImGui.GetContentRegionAvail().X));
-                        if (ImGui.BeginCombo("##detected-scd", string.IsNullOrWhiteSpace(target.GamePath) ? "Choisir une ressource détectée" : target.GamePath))
-                        {
-                            foreach (var candidate in candidates)
-                                if (ImGui.Selectable(candidate, string.Equals(candidate, target.GamePath, StringComparison.OrdinalIgnoreCase)))
-                                {
-                                    target.GamePath = candidate;
-                                    plugin.SaveConfiguration();
-                                }
-                            ImGui.EndCombo();
-                        }
+                        foreach (var candidate in candidates)
+                            if (ImGui.Selectable(candidate, string.Equals(candidate, target.GamePath, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                target.GamePath = candidate;
+                                plugin.SaveConfiguration();
+                            }
+                        ImGui.EndCombo();
                     }
                 }
             }
@@ -456,7 +522,7 @@ internal sealed class VoiceWindow : Window
         foreach (var item in configuredSlots)
         {
             ImGui.PushID($"my-{item.Bank.Name}-{item.Slot.Offset}");
-            ImGui.Text(item.Slot.Name);
+            DrawSelectedEmote(Catalog.ForVoiceOffset(item.Slot.Offset), item.Slot.Name);
             ImGui.SameLine();
             ImGui.TextDisabled(item.Bank.Name);
             ImGui.TextDisabled(Path.GetFileName(item.Slot.AudioPath));
@@ -474,7 +540,7 @@ internal sealed class VoiceWindow : Window
         foreach (var target in configuredCustom)
         {
             ImGui.PushID($"my-custom-{target.EditorId}");
-            ImGui.Text(target.Name);
+            DrawSelectedEmote(Catalog.ForRowId(target.EmoteRowId), target.Name);
             ImGui.SameLine();
             ImGui.TextDisabled(Path.GetFileName(target.AudioPath));
             ImGui.SameLine();

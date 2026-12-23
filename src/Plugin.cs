@@ -18,6 +18,9 @@ public sealed class Plugin : IDalamudPlugin
     [PluginService]
     internal static IDataManager DataManager { get; private set; } = null!;
 
+    [PluginService]
+    internal static ITextureProvider TextureProvider { get; private set; } = null!;
+
     private readonly FileDialogManager fileDialog = new();
     private readonly WindowSystem windowSystem = new("EmoteVoice");
     private readonly VoiceWindow window;
@@ -32,6 +35,7 @@ public sealed class Plugin : IDalamudPlugin
 
     internal string Status => status;
     internal bool IsGenerating => isGenerating;
+    internal CancellationToken LifetimeToken => lifetime.Token;
 
     public Plugin()
     {
@@ -188,16 +192,19 @@ public sealed class Plugin : IDalamudPlugin
         });
     }
 
-    internal void AddEmoteTarget(EmoteChoice choice)
+    internal void AddEmoteTarget(EmoteChoice choice, string gamePath)
     {
         configuration.CustomTargets.Add(new CustomSoundTarget
         {
             EmoteRowId = choice.RowId,
             Name = choice.Label,
+            GamePath = gamePath,
             Enabled = false,
         });
         SaveConfiguration();
-        status = "Association ajoutée. Choisis une ressource SCD existante, puis ton fichier audio.";
+        status = string.IsNullOrEmpty(gamePath)
+            ? "Association ajoutée. Choisis une ressource SCD existante, puis ton fichier audio."
+            : "Ressource SCD détectée. Choisis maintenant ton fichier audio.";
     }
 
     internal void AddManualTarget()

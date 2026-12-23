@@ -4,10 +4,11 @@ using System.Text.RegularExpressions;
 using Dalamud.Game;
 using Dalamud.Plugin.Services;
 using Lumina.Excel.Sheets;
+using Lumina.Data;
 
 namespace EmoteVoice;
 
-internal sealed record EmoteChoice(uint RowId, string Name, string Command, string EnglishCommand,
+internal sealed record EmoteChoice(uint RowId, uint IconId, string Name, string Command, string EnglishCommand,
     string SearchText, int? VoiceOffset, bool IsExpression, string[] TimelineKeys)
 {
     internal string Label => string.IsNullOrEmpty(Command) ? Name : $"{Name} ({Command})";
@@ -25,12 +26,18 @@ internal sealed class EmoteCatalog
     private static readonly Regex SoundPath = new(@"sound/[a-z0-9_./-]{1,250}\.scd(?=\x00)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private readonly IDataManager data;
-    private readonly Dictionary<uint, string[]> soundCache = new();
     private readonly Dictionary<int, EmoteChoice> byVoiceOffset;
+    private readonly Dictionary<uint, EmoteChoice> byRowId;
+    private readonly Task<Dictionary<uint, string[]>> scanTask;
+    private IReadOnlyList<EmoteChoice>? filteredAvailable;
+    private volatile int scannedCount;
+    public int ScannedCount => scannedCount;
+    public int ScanTotal { get; }
+    public bool IsScanning => !scanTask.IsCompleted;
     public IReadOnlyList<EmoteChoice> Choices { get; }
     public string? LoadError { get; }
 
-    public EmoteCatalog(IDataManager data)
+    public EmoteCatalog(IDataManager data, CancellationToken cancellationToken)
     {
         this.data = data;
         var choices = new List<EmoteChoice>();
@@ -74,7 +81,7 @@ internal sealed class EmoteCatalog
                 var keys = row.ActionTimeline.Select(x => x.ValueNullable?.Key.ToString() ?? "")
                     .Where(x => !string.IsNullOrWhiteSpace(x)).Distinct(StringComparer.Ordinal).ToArray();
                 var expression = row.EmoteCategory.RowId == 3;
-                choices.Add(new EmoteChoice(row.RowId, name, command, englishCommand,
+                choices.Add(new EmoteChoice(row.RowId, row.Icon, name, command, englishCommand,
                     $"{name} {command} {localLong} {localShort} {englishName} {englishCommand} {englishShort} {(expression ? "expression visage facial" : "")}",
                     offset >= 0 ? offset : null, expression, keys));
             }
@@ -90,14 +97,38 @@ internal sealed class EmoteCatalog
         {
             if (choices.Any(c => c.VoiceOffset == slot.Offset)) continue;
             var command = slot.Offset < StandardCommands.Length ? StandardCommands[slot.Offset] : "";
-            choices.Add(new EmoteChoice(0, slot.Name, command, command, slot.Name + " " + command,
+            choices.Add(new EmoteChoice(0, 0, slot.Name, command, command, slot.Name + " " + command,
                 slot.Offset, false, Array.Empty<string>()));
         }
         Choices = choices.OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase)
             .ThenBy(c => c.RowId).ToArray();
         byVoiceOffset = Choices.Where(c => c.VoiceOffset.HasValue)
             .GroupBy(c => c.VoiceOffset!.Value).ToDictionary(g => g.Key, g => g.First());
+        byRowId = Choices.Where(c => c.RowId != 0).ToDictionary(c => c.RowId);
+        StandardChoices = Choices.Where(HasKnownVoice)
+            .GroupBy(c => c.VoiceOffset!.Value).Select(g => g.First()).ToArray();
+        var scanChoices = Choices.Where(c => c.RowId != 0 && !HasKnownVoice(c)).ToArray();
+        ScanTotal = scanChoices.Length;
+        // File reads/index lookups occur on a worker; no full-library scanning in Draw().
+        scanTask = Task.Run(() => ScanAsync(scanChoices, cancellationToken), cancellationToken);
     }
+
+    private IReadOnlyList<EmoteChoice> StandardChoices { get; }
+    public static bool HasKnownVoice(EmoteChoice choice) =>
+        choice.VoiceOffset is int offset && offset >= 0 && offset < StandardCommands.Length;
+
+    public IReadOnlyList<EmoteChoice> AvailableChoices
+    {
+        get
+        {
+            if (!scanTask.IsCompletedSuccessfully) return StandardChoices;
+            return filteredAvailable ??= StandardChoices.Concat(Choices
+                    .Where(c => !HasKnownVoice(c) && FindSoundCandidates(c.RowId).Length > 0))
+                .OrderBy(c => c.Name, StringComparer.CurrentCultureIgnoreCase).ThenBy(c => c.RowId).ToArray();
+        }
+    }
+
+    public EmoteChoice? ForRowId(uint id) => byRowId.GetValueOrDefault(id);
 
     private static bool IsCommand(string value) => value.StartsWith("/", StringComparison.Ordinal);
 
@@ -107,43 +138,74 @@ internal sealed class EmoteCatalog
         || CultureInfo.InvariantCulture.CompareInfo.IndexOf(choice.SearchText, query.Trim(),
             CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
 
-    // Candidate discovery is deliberate and bounded. A string reference in a TMB
-    // is not proof of exclusivity or that a given race will play it; the user
-    // chooses the resource and the exporter checks its existence again.
+    // A reference in a TMB is not proof of exclusivity or that a given race plays
+    // it. Only existing resources are offered; export validates the chosen path again.
+    // The complete result is published atomically when the single worker finishes.
     public string[] FindSoundCandidates(uint emoteId)
     {
-        if (emoteId == 0) return Array.Empty<string>();
-        if (soundCache.TryGetValue(emoteId, out var cached)) return cached;
-        var emote = Choices.FirstOrDefault(c => c.RowId == emoteId);
-        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (emote != null)
+        if (emoteId == 0 || !scanTask.IsCompletedSuccessfully)
+            return Array.Empty<string>();
+        return scanTask.Result.GetValueOrDefault(emoteId) ?? Array.Empty<string>();
+    }
+
+    private async Task<Dictionary<uint, string[]>> ScanAsync(EmoteChoice[] emotes, CancellationToken token)
+    {
+        var result = new Dictionary<uint, string[]>();
+        var timelineCache = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        var existingScdCache = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        foreach (var emote in emotes)
         {
+            token.ThrowIfCancellationRequested();
+            var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var key in emote.TimelineKeys)
             {
+                token.ThrowIfCancellationRequested();
                 if (key.Contains("..", StringComparison.Ordinal) || key.Contains('[') || key.Contains(':'))
                     continue;
-                try
+                if (!timelineCache.TryGetValue(key, out var references))
                 {
-                    var path = $"chara/action/{key}.tmb";
-                    if (!data.FileExists(path)) continue;
-                    var bytes = data.GetFile(path)?.Data;
-                    if (bytes == null || bytes.Length > 1024 * 1024) continue;
-                    foreach (Match match in SoundPath.Matches(Encoding.ASCII.GetString(bytes)))
+                    var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    try
                     {
-                        var candidate = match.Value.ToLowerInvariant();
-                        if (ModGenerator.IsSafeGameSoundPath(candidate) && data.FileExists(candidate))
-                            found.Add(candidate);
+                        var path = $"chara/action/{key}.tmb";
+                        if (data.FileExists(path))
+                        {
+                            var file = await data.GetFileAsync<FileResource>(path, token).ConfigureAwait(false);
+                            var bytes = file?.Data;
+                            if (bytes != null && bytes.Length <= 1024 * 1024)
+                            {
+                                foreach (Match match in SoundPath.Matches(Encoding.ASCII.GetString(bytes)))
+                                {
+                                    var candidate = match.Value.ToLowerInvariant();
+                                    if (!ModGenerator.IsSafeGameSoundPath(candidate)) continue;
+                                    if (!existingScdCache.TryGetValue(candidate, out var exists))
+                                    {
+                                        exists = data.FileExists(candidate);
+                                        existingScdCache[candidate] = exists;
+                                    }
+                                    if (exists) candidates.Add(candidate);
+                                }
+                            }
+                        }
                     }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception)
+                    {
+                        // An unreadable timeline is not a reason to crash the plugin
+                        // or advertise an unverified resource.
+                    }
+                    references = candidates.ToArray();
+                    timelineCache[key] = references;
                 }
-                catch (Exception)
-                {
-                    // This timeline may not be readable; keep other candidates and
-                    // allow a manual path instead of failing the plugin.
-                }
+                found.UnionWith(references);
             }
+            if (found.Count > 0)
+                result[emote.RowId] = found.Order(StringComparer.OrdinalIgnoreCase).ToArray();
+            scannedCount++;
         }
-        var result = found.Order(StringComparer.OrdinalIgnoreCase).ToArray();
-        soundCache[emoteId] = result;
         return result;
     }
 }
