@@ -5,6 +5,7 @@ using Dalamud.Plugin;
 using Dalamud.IoC;
 using Dalamud.Plugin.Services;
 using Lumina.Data;
+using FFXIVClientStructs.FFXIV.Client.Game.Character;
 
 namespace EmoteVoice;
 
@@ -21,6 +22,27 @@ public sealed class Plugin : IDalamudPlugin
 
     [PluginService]
     internal static ITextureProvider TextureProvider { get; private set; } = null!;
+
+    [PluginService]
+    internal static IObjectTable ObjectTable { get; private set; } = null!;
+
+    // Read only the current local character on explicit UI use. No hooks or polling.
+    internal static unsafe VoiceBankChoice? DetectLocalVoice()
+    {
+        var player = ObjectTable.LocalPlayer;
+        if (player == null || player.Address == IntPtr.Zero) return null;
+        var character = (Character*)player.Address;
+        var customize = character->DrawData.CustomizeData;
+        return VoiceBankCatalog.FindByNative(customize.Race, customize.Tribe, customize.Sex, character->Vfx.VoiceId);
+    }
+
+    internal static bool VoiceBankExists(int baseId)
+    {
+        if (baseId <= 0) return false;
+        for (int offset = 0; offset < 14; offset++)
+            if (DataManager.FileExists($"sound/voice/vo_emote/{baseId + offset}.scd")) return true;
+        return false;
+    }
 
     private readonly FileDialogManager fileDialog = new();
     private readonly WindowSystem windowSystem = new("EmoteVoice");
@@ -118,7 +140,7 @@ public sealed class Plugin : IDalamudPlugin
         });
         configuration.SelectedVoiceBankIndex = configuration.VoiceBanks.Count - 1;
         SaveConfiguration();
-        status = "Voix ajoutée. Nomme-la, puis renseigne son identifiant dans les paramètres avancés avant de l’exporter.";
+        status = "Profil ajouté. Sélectionne sa race, son sexe et son numéro de voix.";
     }
 
     internal void RemoveVoiceBank(VoiceBankProfile bank)
@@ -254,7 +276,7 @@ public sealed class Plugin : IDalamudPlugin
 
             if (bank.BaseId <= 0)
             {
-                status = $"Le profil « {bank.Name} » contient des sons, mais son ID de banque n'est pas renseigné.";
+                status = $"Le profil « {bank.Name} » contient des sons, mais aucune voix n'est sélectionnée.";
                 return;
             }
 

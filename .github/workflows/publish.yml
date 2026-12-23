@@ -47,7 +47,7 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: "10.0.x"
-      - name: Test compiled TMB writer
+      - name: Test compiled TMB, audio writer and voice mappings
         run: dotnet run --project qa/TimelineTests/TimelineTests.csproj -c Release
       - name: Download official Dalamud development assemblies
         shell: pwsh

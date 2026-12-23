@@ -20,6 +20,15 @@ n'a pas réussi. La version installée sera ensuite mise à jour par Dalamud san
 copier manuellement de DLL. Penumbra, FFmpeg et le modèle MSADPCM restent nécessaires
 lors de la génération du mod ; voir le [guide](GUIDE-FR.md).
 
+## Version 0.7.0
+
+- Sélection directe de la race, du sexe et du numéro de voix (1 à 12). Les anciens ID connus sont reconnus sans modifier les associations. Le bouton « Utiliser mon personnage » lit la voix locale ; un profil initial vierge peut être rempli automatiquement. Vérifie la sélection en cas d'apparence modifiée par Glamourer.
+- La correspondance de banques vient du [référentiel Voice Pack Creator](https://github.com/ratikalXIV/FFXIVVoicePackCreatorCD/blob/master/FFXIVVoiceClipNameGuesser/bin/Release/res/racialVoiceList.txt) et l'identifiant en jeu des données [CharaMakeType](https://github.com/xivapi/ffxiv-datamining/blob/master/csv/en/CharaMakeType.csv). Les banques des femmes Roegadyn et Hrothgar sont des candidats non confirmés : l'existence des fichiers est vérifiée mais le numéro doit être validé en jeu, sans sélection automatique. L'ID manuel reste accessible en cas de besoin.
+- Correction du son aigu/accéléré : FFmpeg force le mono 44 100 Hz ; le SCD annonce la fréquence réelle, la longueur du flux audio seul et la taille réelle du fichier. Les blocs ADPCM de 256 octets sont copiés intégralement, avec le format et le padding adaptés au modèle. Référence de la structure : [vgmstream](https://github.com/vgmstream/vgmstream/blob/master/src/meta/sqex_scd.c).
+- L'injection TMB de 0.6.0 est inchangée. Il faut regénérer les mods déjà créés avec l'ancien encodeur ; ne laisse pas l'ancien mod en conflit avec le nouveau dans Penumbra.
+- Les lignes vocales et les sons ajoutés sont réunis sous « Émotes personnalisées ». Les anciens emplacements entièrement vides sont retirés, les associations conservées.
+- Les tests audio locaux et les tests C# de CI vérifient la structure, les blocs et la correspondance des banques. La lecture en jeu et la détection sur le personnage restent à vérifier.
+
 ## Version 0.6.0 (ajout de son expérimental)
 
 - Le menu **Créer** contient le profil de voix, les lignes configurées et le menu d'icônes « Ajouter une émote ». Cliquer une icône ouvre le choix du fichier audio ; le fichier choisi est automatiquement inclus. Le choix technique d'une ressource n'apparaît que si plusieurs sons existants sont détectés. Retirer une ligne exclut son son ; les anciennes associations désactivées restent désactivées et peuvent être réincluses individuellement.
@@ -85,21 +94,19 @@ La compilation automatique ne remplace pas un test de chargement dans FFXIV.
 - New workflow: `Créer un remplacement` → choose a voice profile → choose the event → choose an audio file. `Mes sons` shows the configured library. `Exporter le mod` contains the one-time setup.
 - A separate advanced area remains for custom SCD resource paths, including facial-expression sound replacements when the exact game resource is known.
 
-## How to use it
+## Utilisation
 
-1. Open `/emotevoice`.
-2. In **Créer un remplacement → Voix de personnage**, choose the target voice profile. A profile represents one character voice target; rename it with a label that helps you (for example race / gender / voice number).
-3. Set that profile's exact base bank ID in **Ciblage avancé**. EmoteVoice does not infer a race, gender or voice number and will not fill a guessed ID.
-4. On the event you want, click **Choisir un fichier audio**. The app accepts WAV, MP3, OGG, FLAC, M4A and AAC as source media.
-5. Repeat for other events or profiles.
-6. In **Exporter le mod**, choose the Penumbra mod root and the `MSADPCM.bin` model from Voice Pack Creator. Set `ffmpeg.exe` if it is not already on PATH.
-7. Click **Générer le mod Penumbra**, then use Penumbra's Rediscover Mods / refresh and enable the new mod. Export it with Penumbra when you want to share it.
+1. Ouvre `/emotevoice`.
+2. Dans **Créer**, choisis la race, le sexe et le numéro de voix, ou clique **Utiliser mon personnage**, puis applique la sélection. Les anciens profils sont conservés.
+3. Clique **+ Ajouter une émote**, recherche sa commande ou choisis son icône, puis sélectionne le fichier audio (WAV, MP3, OGG, FLAC, M4A, AAC).
+4. Répète pour les autres émotes. Crée un profil supplémentaire uniquement si tu souhaites cibler une autre banque de voix.
+5. Dans **Exporter**, configure le dossier de mods Penumbra, `MSADPCM.bin` et FFmpeg si nécessaire. Génère, redécouvre puis active le mod dans Penumbra.
 
 ## Voice profiles and migration
 
 Older EmoteVoice configurations stored all event rows in one flat list. 0.3.0 groups rows by event offset and creates one profile for each repeated set. For instance, three rows for each of the 16 offsets become three profiles, each showing the events once. The existing audio paths are copied to their corresponding profile. Only the first profile inherits the old base ID; the other profiles start at `0` because EmoteVoice cannot safely guess their real bank IDs. Configure and rename them before export.
 
-This grouping matches the upstream Voice Pack Creator workflow, which lets users select which character voices a generated pack affects. It does **not** automatically identify which profile is a particular race or gender.
+This grouping matches the upstream Voice Pack Creator workflow, which lets users select which character voices a generated pack affects. Since 0.7.0, known bank IDs are displayed as race, sex and voice number.
 
 ## Custom emotes / facial expressions
 

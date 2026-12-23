@@ -54,6 +54,9 @@ internal sealed class Configuration : IPluginConfiguration
         VoiceSlots ??= CreateDefaultSlots();
         VoiceBanks ??= new List<VoiceBankProfile>();
         CustomTargets ??= new List<CustomSoundTarget>();
+        // Remove only empty legacy placeholders; never discard an associated sound/path.
+        CustomTargets.RemoveAll(t => t.EmoteRowId == 0 && string.IsNullOrWhiteSpace(t.GamePath)
+            && string.IsNullOrWhiteSpace(t.AudioPath) && string.IsNullOrWhiteSpace(t.TimelinePath));
 
         // Keep existing choices on upgrades. Only new slots default to disabled.
 

@@ -20,6 +20,11 @@ internal sealed class VoiceWindow : Window
     private IReadOnlyList<EmoteChoice>? lastAvailableChoices;
     private int cachedVoiceBaseId = int.MinValue;
     private readonly HashSet<int> availableOffsets = new();
+    private VoiceBankProfile? editingBank;
+    private int editingBaseId = int.MinValue;
+    private int selectedRace = -1, selectedSex = -1, selectedVoice;
+    private bool triedInitialDetection;
+    private string voiceFeedback = string.Empty;
     private string modNameText = string.Empty;
     private string authorText = string.Empty;
     private string descriptionText = string.Empty;
@@ -121,30 +126,139 @@ internal sealed class VoiceWindow : Window
     private void DrawCreateTab()
     {
         DrawVoiceBankCreator();
-        if (configuration.CustomTargets.Count > 0)
-        {
-            ImGui.Spacing();
-            ImGui.Separator();
-            DrawCustomCreator();
-        }
         var bank = SelectedBank;
-        if (bank != null)
+        if (bank == null) return;
+
+        ImGui.Spacing();
+        ImGui.Separator();
+        ImGui.Text("Émotes personnalisées");
+        DrawAddEmoteRow(bank);
+        DrawVoiceSlots(bank);
+        if (configuration.CustomTargets.Count > 0) DrawCustomCreator();
+    }
+
+    private static string BankLabel(VoiceBankProfile bank)
+        => VoiceBankCatalog.FindByBank(bank.BaseId)?.Label
+            ?? (bank.BaseId > 0 ? $"{bank.Name} · voix manuelle" : bank.Name);
+
+    private void LoadVoiceChoice(VoiceBankProfile bank)
+    {
+        editingBank = bank;
+        editingBaseId = bank.BaseId;
+        var choice = VoiceBankCatalog.FindByBank(bank.BaseId);
+        selectedRace = choice?.RaceIndex ?? -1;
+        selectedSex = choice?.Sex ?? -1;
+        selectedVoice = choice?.Number ?? 0;
+        voiceFeedback = string.Empty;
+    }
+
+    private void SetBank(VoiceBankProfile bank, int baseId)
+    {
+        bank.BaseId = baseId;
+        if (configuration.SelectedVoiceBankIndex == 0) configuration.VoiceBankBaseId = baseId;
+        LoadVoiceChoice(bank);
+        plugin.SaveConfiguration();
+    }
+
+    private void DetectVoice(VoiceBankProfile bank, bool automatic)
+    {
+        var detected = Plugin.DetectLocalVoice();
+        if (detected == null)
         {
-            ImGui.Spacing();
-            DrawAddEmoteRow(bank);
+            if (!automatic) voiceFeedback = "Voix non reconnue. Connecte ton personnage ou choisis-la manuellement.";
+            return;
         }
+
+        if (automatic && (detected.Unverified || !Plugin.VoiceBankExists(detected.BaseId))) return;
+        selectedRace = detected.RaceIndex;
+        selectedSex = detected.Sex;
+        selectedVoice = detected.Number;
+        if (automatic)
+        {
+            SetBank(bank, detected.BaseId);
+            voiceFeedback = "Voix du personnage détectée.";
+        }
+        else
+            voiceFeedback = $"Voix détectée : {detected.Label}. Vérifie et applique si nécessaire.";
     }
 
     private void DrawVoiceBankCreator()
     {
         ImGui.Text("Voix du personnage");
-        DrawVoiceBankSelector();
-
+        if (configuration.VoiceBanks.Count == 0) configuration.EnsureVoiceBanks();
+        if (configuration.VoiceBanks.Count > 1) DrawVoiceBankSelector();
         var bank = SelectedBank;
-        if (bank is null)
-            return;
+        if (bank == null) return;
 
-        if (ImGui.CollapsingHeader(bank.BaseId > 0 ? $"Paramètres de voix · ID {bank.BaseId}##voice-id" : "Paramètres de voix · ID à renseigner##voice-id"))
+        if (!ReferenceEquals(editingBank, bank) || editingBaseId != bank.BaseId)
+            LoadVoiceChoice(bank);
+
+        // Default only for a new, empty primary profile. Never retarget migrated sounds.
+        if (!triedInitialDetection)
+        {
+            triedInitialDetection = true;
+            if (configuration.VoiceBanks.Count == 1 && bank.BaseId == 0
+                && bank.Slots.All(s => string.IsNullOrWhiteSpace(s.AudioPath)))
+                DetectVoice(bank, automatic: true);
+        }
+
+        var width = Math.Clamp((ImGui.GetContentRegionAvail().X - 24f) / 3f, 90f, 240f);
+        ImGui.SetNextItemWidth(width);
+        if (ImGui.BeginCombo("##race", selectedRace >= 0 ? VoiceBankCatalog.RaceNames[selectedRace] : "Race"))
+        {
+            for (int i = 0; i < VoiceBankCatalog.RaceNames.Length; i++)
+                if (ImGui.Selectable(VoiceBankCatalog.RaceNames[i], selectedRace == i))
+                {
+                    if (selectedRace != i) { selectedRace = i; selectedVoice = 0; voiceFeedback = ""; }
+                }
+            ImGui.EndCombo();
+        }
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(width);
+        if (ImGui.BeginCombo("##sex", selectedSex < 0 ? "Sexe" : selectedSex == 0 ? "Homme" : "Femme"))
+        {
+            for (int i = 0; i < 2; i++)
+                if (ImGui.Selectable(i == 0 ? "Homme" : "Femme", selectedSex == i))
+                {
+                    if (selectedSex != i) { selectedSex = i; selectedVoice = 0; voiceFeedback = ""; }
+                }
+            ImGui.EndCombo();
+        }
+        ImGui.SameLine();
+        ImGui.SetNextItemWidth(width);
+        if (ImGui.BeginCombo("##voice-number", selectedVoice == 0 ? "Numéro de voix" : $"Voix {selectedVoice}"))
+        {
+            for (int n = 1; n <= 12; n++)
+                if (ImGui.Selectable($"Voix {n}", selectedVoice == n))
+                {
+                    selectedVoice = n;
+                    voiceFeedback = "";
+                }
+            ImGui.EndCombo();
+        }
+
+        var pending = VoiceBankCatalog.Get(selectedRace, selectedSex, selectedVoice);
+        if (pending?.Unverified == true)
+            ImGui.TextWrapped("Correspondance à confirmer pour cette race et ce sexe. Vérifie en jeu.");
+        if (pending != null && pending.BaseId != bank.BaseId)
+        {
+            if (ImGui.Button("Appliquer cette voix"))
+            {
+                if (Plugin.VoiceBankExists(pending.BaseId))
+                {
+                    SetBank(bank, pending.BaseId);
+                    voiceFeedback = "Voix sélectionnée. Les fichiers associés ont été conservés.";
+                }
+                else voiceFeedback = "Banque audio introuvable dans les fichiers du jeu.";
+            }
+            ImGui.SameLine();
+        }
+        if (ImGui.Button("Utiliser mon personnage"))
+            DetectVoice(bank, automatic: false);
+        ImGui.TextDisabled(bank.BaseId > 0 ? $"Voix active : {BankLabel(bank)}" : "Aucune voix sélectionnée — nécessaire pour remplacer une voix existante.");
+        if (!string.IsNullOrEmpty(voiceFeedback)) ImGui.TextWrapped(voiceFeedback);
+
+        if (ImGui.CollapsingHeader("Gérer les profils et ID avancé"))
         {
             ImGui.SetNextItemWidth(300f);
             var bankName = bank.Name;
@@ -155,20 +269,9 @@ internal sealed class VoiceWindow : Window
             }
             ImGui.SetNextItemWidth(180f);
             var baseId = bank.BaseId;
-            if (ImGui.InputInt("ID de banque", ref baseId))
-            {
-                bank.BaseId = Math.Clamp(baseId, 0, 99_999_999);
-                if (configuration.SelectedVoiceBankIndex == 0)
-                    configuration.VoiceBankBaseId = bank.BaseId;
-                plugin.SaveConfiguration();
-            }
-            if (ImGui.IsItemHovered())
-            {
-                ImGui.BeginTooltip();
-                ImGui.TextUnformatted("Identifiant de voix (race, genre, numéro). Nécessaire seulement aux remplacements de voix.");
-                ImGui.EndTooltip();
-            }
-            if (ImGui.Button("+ Ajouter une voix"))
+            if (ImGui.InputInt("ID de banque (manuel)", ref baseId))
+                SetBank(bank, Math.Clamp(baseId, 0, 99_999_999));
+            if (ImGui.Button("+ Nouveau profil"))
             {
                 plugin.AddVoiceBank();
                 return;
@@ -176,45 +279,33 @@ internal sealed class VoiceWindow : Window
             if (configuration.VoiceBanks.Count > 1)
             {
                 ImGui.SameLine();
-                if (ImGui.Button("Supprimer cette voix"))
+                if (ImGui.Button("Supprimer ce profil"))
                 {
                     plugin.RemoveVoiceBank(bank);
                     return;
                 }
             }
         }
-
-        ImGui.Spacing();
-        ImGui.Separator();
-        ImGui.Text("Émotes personnalisées");
-        DrawVoiceSlots(bank);
     }
 
     private void DrawVoiceBankSelector()
     {
-        if (configuration.VoiceBanks.Count == 0)
-            configuration.EnsureVoiceBanks();
-
         var index = Math.Clamp(configuration.SelectedVoiceBankIndex, 0, configuration.VoiceBanks.Count - 1);
-        var preview = configuration.VoiceBanks[index].Name;
-        ImGui.SetNextItemWidth(360f);
-        if (ImGui.BeginCombo("Voix à personnaliser", preview))
+        ImGui.SetNextItemWidth(Math.Min(420f, ImGui.GetContentRegionAvail().X));
+        if (ImGui.BeginCombo("Profil", BankLabel(configuration.VoiceBanks[index])))
         {
             for (var candidate = 0; candidate < configuration.VoiceBanks.Count; candidate++)
             {
                 var selected = candidate == index;
-                if (ImGui.Selectable(configuration.VoiceBanks[candidate].Name, selected))
+                if (ImGui.Selectable($"{BankLabel(configuration.VoiceBanks[candidate])}##profile-{candidate}", selected))
                 {
                     configuration.SelectedVoiceBankIndex = candidate;
                     plugin.SaveConfiguration();
                 }
-                if (selected)
-                    ImGui.SetItemDefaultFocus();
+                if (selected) ImGui.SetItemDefaultFocus();
             }
             ImGui.EndCombo();
         }
-
-
     }
 
     // Slots remain the stable bank-addressed model used by the exporter;
@@ -391,7 +482,6 @@ internal sealed class VoiceWindow : Window
 
     private void DrawCustomCreator()
     {
-        ImGui.Text("Sons indépendants de la voix");
         foreach (var target in configuration.CustomTargets.ToList())
         {
             ImGui.PushID(target.EditorId.ToString());
@@ -420,7 +510,7 @@ internal sealed class VoiceWindow : Window
             }
 
             if (!string.IsNullOrEmpty(target.TimelinePath))
-                ImGui.TextDisabled("Ajout d'un son — expérimental");
+                ImGui.TextDisabled("Ajout d’un son · toutes les voix");
             else
             {
                 var candidates = Catalog.FindSoundCandidates(target.EmoteRowId);

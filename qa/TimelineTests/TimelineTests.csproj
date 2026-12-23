@@ -7,5 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../src/TmbSoundInjector.cs" Link="TmbSoundInjector.cs" />
+    <Compile Include="../../src/ScdAudioWriter.cs" Link="ScdAudioWriter.cs" />
+    <Compile Include="../../src/VoiceBankCatalog.cs" Link="VoiceBankCatalog.cs" />
   </ItemGroup>
 </Project>

@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -20,10 +19,6 @@ internal sealed record ModExportOptions(
 
 internal static class ModGenerator
 {
-    // The upstream generator consumes its own MSADPCM.bin template. It is not safe to
-    // assume that an arbitrary in-game SCD header can be substituted for that template.
-    private const int MinimumScdHeaderTemplateBytes = 0x1C4; // offset 448 + 4-byte length field
-    private const int MaximumScdHeaderTemplateBytes = 64 * 1024;
     private const long MaximumInputFileBytes = 256L * 1024 * 1024;
     private const long MaximumEncodedWavBytes = 96L * 1024 * 1024;
 
@@ -41,17 +36,7 @@ internal static class ModGenerator
     }
 
     public static bool IsValidScdHeaderTemplate(byte[] header)
-    {
-        if (header.Length < MinimumScdHeaderTemplateBytes || header.Length > MaximumScdHeaderTemplateBytes)
-            return false;
-
-        if (!header.AsSpan(0, 8).SequenceEqual("SEDBSSCF"u8))
-            return false;
-
-        // Version 3 / MS-ADPCM SCD template used by the community voice-pack generator.
-        return BinaryPrimitives.ReadInt32LittleEndian(header.AsSpan(8, 4)) == 3
-            && BinaryPrimitives.ReadInt16LittleEndian(header.AsSpan(12, 2)) == 0x0400;
-    }
+        => ScdAudioWriter.IsValidTemplate(header);
 
     public static async Task<string> GenerateAsync(ModExportOptions options, CancellationToken cancellationToken)
     {
@@ -217,10 +202,12 @@ internal static class ModGenerator
         startInfo.ArgumentList.Add("areverse,afade=t=in:d=0.025,areverse,apad=pad_dur=0.060");
         startInfo.ArgumentList.Add("-ac");
         startInfo.ArgumentList.Add("1");
+        startInfo.ArgumentList.Add("-ar");
+        startInfo.ArgumentList.Add(ScdAudioWriter.SampleRate.ToString(System.Globalization.CultureInfo.InvariantCulture));
         startInfo.ArgumentList.Add("-c:a");
         startInfo.ArgumentList.Add("adpcm_ms");
         startInfo.ArgumentList.Add("-block_size");
-        startInfo.ArgumentList.Add("256");
+        startInfo.ArgumentList.Add(ScdAudioWriter.BlockSize.ToString(System.Globalization.CultureInfo.InvariantCulture));
         startInfo.ArgumentList.Add("-f");
         startInfo.ArgumentList.Add("wav");
         startInfo.ArgumentList.Add(outputPath);
@@ -257,53 +244,11 @@ internal static class ModGenerator
             throw new InvalidOperationException($"ffmpeg n'a pas réussi à encoder « {Path.GetFileName(inputPath)} » : {Truncate(stderr, 900)}");
     }
 
-    // Based on the MS-ADPCM SCD wrapper used by FFXIVVoicePackCreatorCD.
-    // The converter creates an FFmpeg WAV with a 50-byte fmt chunk and a data chunk.
     private static void BuildMsAdpcmScd(byte[] headerTemplate, byte[] wav, string outputPath)
     {
-        if (!IsValidScdHeaderTemplate(headerTemplate))
-            throw new InvalidDataException("Modèle SCD MS-ADPCM invalide.");
-        if (wav.Length < 120 || Encoding.ASCII.GetString(wav, 0, 4) != "RIFF" || Encoding.ASCII.GetString(wav, 8, 4) != "WAVE")
-            throw new InvalidDataException("ffmpeg n'a pas produit un fichier WAV RIFF valide.");
-        if (Encoding.ASCII.GetString(wav, 12, 4) != "fmt " || BinaryPrimitives.ReadUInt32LittleEndian(wav.AsSpan(16, 4)) < 50)
-            throw new InvalidDataException("Chunk 'fmt' MS-ADPCM inattendu dans le WAV généré.");
-        if (BinaryPrimitives.ReadUInt16LittleEndian(wav.AsSpan(20, 2)) != 2)
-            throw new InvalidDataException("Le WAV généré n'utilise pas le codec Microsoft ADPCM.");
-
-        // FFmpeg's MS-ADPCM WAV layout has fmt at byte 12 and a 50-byte format payload.
-        var dataMarker = FindChunkMarker(wav, "data", 70);
-        if (dataMarker < 0 || dataMarker + 10 >= wav.Length)
-            throw new InvalidDataException("Chunk audio 'data' absent du WAV MS-ADPCM.");
-
-        var header = headerTemplate.ToArray();
-        BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(16, 4), wav.Length);
-        BinaryPrimitives.WriteInt32LittleEndian(header.AsSpan(448, 4), wav.Length);
-
-        var formatData = wav.AsSpan(20, 50).ToArray();
-        // FFXIVVoicePackCreatorCD applies this compatibility value in the MS-ADPCM fmt block.
-        BinaryPrimitives.WriteInt16LittleEndian(formatData.AsSpan(12, 2), 256);
-
         using var output = new FileStream(outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, FileOptions.SequentialScan);
-        output.Write(header);
-        output.Write(formatData);
-        output.Write(new byte[44]);
-
-        // The established wrapper skips 6 bytes after the RIFF 'data' tag (size + two-byte prefix).
-        var payloadOffset = dataMarker + 10;
-        output.Write(wav, payloadOffset, wav.Length - payloadOffset);
+        ScdAudioWriter.Write(output, headerTemplate, wav);
         output.Flush(flushToDisk: true);
-    }
-
-    private static int FindChunkMarker(byte[] data, string marker, int startOffset)
-    {
-        var bytes = Encoding.ASCII.GetBytes(marker);
-        for (var i = Math.Max(0, startOffset); i <= data.Length - bytes.Length; i++)
-        {
-            if (data.AsSpan(i, bytes.Length).SequenceEqual(bytes))
-                return i;
-        }
-
-        return -1;
     }
 
     private static string BuildReadme(ModExportOptions options)
